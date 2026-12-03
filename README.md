@@ -42,7 +42,7 @@ mic ──► local Whisper ──► wake word / stop / reply parsing ──►
 
 ```bash
 cd voicenav
-/usr/bin/python3 -m venv .venv
+python3 -m venv .venv          # needs Python 3.10+ (macOS /usr/bin/python3 is too old; use Homebrew)
 .venv/bin/pip install -e '.[all]'
 ant auth login        # or export ANTHROPIC_API_KEY=...
 ```
