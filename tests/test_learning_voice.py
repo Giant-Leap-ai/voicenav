@@ -1,0 +1,131 @@
+from __future__ import annotations
+
+import pytest
+
+from voicenav.goal_mode import GoalOutcome
+from voicenav.learning import Candidate, RoutineStore, normalize_utterance, replayable
+from voicenav.voice import Listener, VoiceApp, parse_command, yes_or_no
+
+
+@pytest.mark.parametrize(
+    "said,key",
+    [
+        ("Computer, please open Notes.", "open notes"),
+        ("could you open notes for me please", "open notes"),
+        ("OPEN   notes!", "open notes"),
+        ("ok computer go ahead and mute the volume thanks", "mute the volume"),
+    ],
+)
+def test_normalize(said, key):
+    assert normalize_utterance(said) == key
+
+
+def test_replayable_drops_observation_and_rejects_positions():
+    acts = [{"name": "screenshot", "input": {}}, {"name": "key", "input": {"text": "cmd+space"}},
+            {"name": "scroll", "input": {"scroll_direction": "down", "scroll_amount": 3}}]
+    assert [a["name"] for a in replayable(acts)] == ["key", "scroll"]
+    assert replayable([{"name": "scroll", "input": {"coordinate": [1, 1]}}]) is None
+    assert replayable([{"name": "screenshot", "input": {}}]) is None
+
+
+@pytest.mark.parametrize(
+    "said,awaiting,kind,text",
+    [
+        ("Computer, open Safari.", False, "goal", "open Safari."),
+        ("hey computer check my calendar", False, "goal", "check my calendar"),
+        ("open safari", False, "ignore", ""),
+        ("Computer", False, "wake", ""),
+        ("Stop!", False, "stop", ""),
+        ("computer stop", True, "stop", ""),
+        ("goodbye", False, "quit", ""),
+        ("the work one", True, "reply", "the work one"),
+        ("computer, the work one", True, "reply", "the work one"),
+    ],
+)
+def test_parse_command(said, awaiting, kind, text):
+    cmd = parse_command(said, awaiting_reply=awaiting)
+    assert cmd.kind == kind and cmd.text == text
+
+
+def test_no_wake_word_treats_everything_as_goal():
+    assert parse_command("open safari", wake="").kind == "goal"
+
+
+def test_yes_no():
+    assert yes_or_no("Yes please.") is True and yes_or_no("nope") is False and yes_or_no("open mail") is None
+
+
+def test_listener_holds_other_speech_while_watching_for_stop():
+    import time
+    listener = Listener(iter(["computer open mail", "stop"]))
+    time.sleep(0.05)
+    assert listener.stop_requested("computer") is True
+    assert listener.next() == "computer open mail"
+
+
+class FakeRunner:
+    def __init__(self, outcomes):
+        self.outcomes = list(outcomes)
+        self.goals, self.replies = [], []
+        self.awaiting_reply = False
+
+    def run(self, goal):
+        self.goals.append(goal)
+        out = self.outcomes.pop(0)
+        self.awaiting_reply = out.awaiting_reply
+        return out
+
+    def reply(self, text):
+        self.replies.append(text)
+        out = self.outcomes.pop(0)
+        self.awaiting_reply = out.awaiting_reply
+        return out
+
+    def cancel_reply(self):
+        self.awaiting_reply = False
+
+
+class FakeSpeaker:
+    def __init__(self):
+        self.said = []
+
+    def say(self, text):
+        self.said.append(text)
+
+
+def test_voice_app_clarifies_then_offers_and_saves_shortcut(home):
+    cand = Candidate("open notes", "open notes", [{"name": "key", "input": {"text": "cmd+space"}}], 3)
+    runner = FakeRunner([
+        GoalOutcome("needs_input", "Which notes app?"),
+        GoalOutcome("done", "Notes is open.", promotion=cand),
+    ])
+    store, speaker = RoutineStore(), FakeSpeaker()
+    app = VoiceApp(runner, listener=None, speaker=speaker, routines=store)
+    assert app.handle("computer, open notes")
+    assert speaker.said[-1] == "Which notes app?"
+    app.handle("Apple Notes")
+    assert runner.replies == ["Apple Notes"]
+    assert "save it as a shortcut" in speaker.said[-1]
+    app.handle("yes")
+    assert store.get("open notes") is not None
+    assert app.handle("goodbye") is False
+
+
+def test_voice_app_remembers_a_declined_offer(home):
+    cand = Candidate("open notes", "open notes", [{"name": "key", "input": {"text": "x"}}], 3)
+    runner = FakeRunner([GoalOutcome("done", "ok", promotion=cand), GoalOutcome("done", "ok", promotion=cand)])
+    store, speaker = RoutineStore(), FakeSpeaker()
+    app = VoiceApp(runner, None, speaker, routines=store)
+    app.handle("computer open notes")
+    app.handle("no")
+    assert "open notes" in store.declined()
+    app.handle("computer open notes")
+    assert not any("shortcut" in s for s in speaker.said[-1:])
+
+
+def test_stop_cancels_pending_question(home):
+    runner = FakeRunner([GoalOutcome("needs_input", "Which one?")])
+    app = VoiceApp(runner, None, FakeSpeaker())
+    app.handle("computer open it")
+    app.handle("cancel")
+    assert runner.awaiting_reply is False

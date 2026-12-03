@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "voicenav"
+version = "0.1.0"
+description = "Operate the whole computer by voice, without a mouse or keyboard."
+requires-python = ">=3.10"
+dependencies = [
+    "pyautogui>=0.9.54",
+    "mss>=9.0",
+    "pillow>=10.0",
+]
+
+[project.optional-dependencies]
+claude = ["anthropic>=2.17"]
+voice = ["faster-whisper>=1.0", "sounddevice>=0.4.6", "numpy>=1.26"]
+dev = ["pytest>=8"]
+all = ["voicenav[claude,voice,dev]"]
+
+[project.scripts]
+voicenav = "voicenav.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["voicenav*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "display: needs an X display (runs under Xvfb in CI-like environments)",
+    "live: calls the real Claude API; set VOICENAV_LIVE=1 and credentials to run",
+]
