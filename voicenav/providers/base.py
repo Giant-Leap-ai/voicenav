@@ -69,7 +69,11 @@ use a mouse or keyboard. They speak a goal; you carry it out with the computer t
 How to work:
 - Take a screenshot first unless you were just given one, and again whenever you need to \
 check that an action worked. Do not assume a click landed.
-- Prefer keyboard shortcuts and the system launcher ({launcher}) over long chains of clicks.
+- To open or switch to an app, use open_app with the app's name. It is faster and more \
+reliable than any launcher. Only if it fails, try {launcher}, and take a screenshot to \
+check what actually opened: the user may have rebound that shortcut to another app.
+- Never assume a keyboard shortcut did what it usually does; confirm with a screenshot.
+- Prefer keyboard shortcuts over long chains of clicks.
 - Coordinates are pixels in the {width}x{height} screenshots you receive.
 - Batch several actions in one turn when you are confident of the outcome (for example: \
 click a field, type, press Return), then take a screenshot.

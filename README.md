@@ -40,25 +40,37 @@ mic ──► local Whisper ──► wake word / stop / reply parsing ──►
 
 ## Setup (macOS)
 
+Python 3.10 or newer has to come from Homebrew; the system `/usr/bin/python3` is too old.
+The commands below have no inline comments, because interactive zsh treats `#` as part of
+the command.
+
 ```bash
+brew install python@3.12
 cd voicenav
-python3 -m venv .venv          # needs Python 3.10+ (macOS /usr/bin/python3 is too old; use Homebrew)
+python3.12 -m venv .venv
 .venv/bin/pip install -e '.[all]'
-ant auth login        # or export ANTHROPIC_API_KEY=...
+ant auth login
 ```
 
-Grant your terminal (or the app that runs it) **Accessibility**, **Screen Recording** and
-**Microphone** in System Settings > Privacy & Security, or clicks and screenshots fail
-silently.
+`ant auth login` stores Claude credentials once. Alternatively, `export ANTHROPIC_API_KEY=...`
+in each new Terminal window.
 
-```bash
-.venv/bin/voicenav check                              # screen capture + credentials
-.venv/bin/voicenav goal --dry-run open the notes app  # sees the screen, clicks nothing
-.venv/bin/voicenav goal open the notes app            # does it
-.venv/bin/voicenav listen                             # mic: "computer, open notes"
-.venv/bin/voicenav listen --input stdin --mute        # type instead of speaking
-.venv/bin/voicenav routines candidates                # what could become a shortcut
-```
+Grant your terminal app **Accessibility**, **Screen Recording** and **Microphone** in
+System Settings > Privacy & Security, then quit and reopen it. `voicenav check` reports
+whether the first two are on.
+
+| Command | What it does |
+|---|---|
+| `.venv/bin/voicenav check` | permissions, display scaling, screen capture, credentials |
+| `.venv/bin/voicenav goal --dry-run open the notes app` | sees the screen, clicks and types nothing |
+| `.venv/bin/voicenav goal open the notes app` | does it |
+| `.venv/bin/voicenav listen` | microphone: "computer, open notes"; "stop" halts |
+| `.venv/bin/voicenav listen --input stdin --mute` | type instead of speaking |
+| `.venv/bin/voicenav routines candidates` | what could become a shortcut |
+
+Apps open through `open_app` (`open -a <name>`), not Spotlight, so it doesn't matter what
+cmd+space is bound to. Key combos are posted through Quartz with explicit modifier flags,
+because pyautogui's own combos don't reach system shortcuts on macOS.
 
 ## Settings
 

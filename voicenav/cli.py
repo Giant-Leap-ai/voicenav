@@ -42,8 +42,28 @@ def _event_printer(verbose: bool):
     return on_event
 
 
+def _permission_warnings() -> list[str]:
+    from .mac_input import accessibility_trusted, screen_recording_allowed
+
+    out = []
+    if accessibility_trusted() is False:
+        out.append(
+            "Accessibility is off for this terminal: clicks and key presses will be ignored. "
+            "System Settings > Privacy & Security > Accessibility, enable your terminal app, then restart it."
+        )
+    if screen_recording_allowed() is False:
+        out.append(
+            "Screen Recording is off for this terminal: screenshots will show only the desktop. "
+            "System Settings > Privacy & Security > Screen Recording, enable your terminal app, then restart it."
+        )
+    return out
+
+
 def _make_executor(dry_run: bool):
     from .executor import DryRunExecutor, PyAutoGUIExecutor
+
+    for warning in _permission_warnings():
+        print(f"⚠️  {warning}", file=sys.stderr)
 
     real = PyAutoGUIExecutor(max_long_edge=int(os.environ.get("VOICENAV_MAX_EDGE", "1280")))
     return DryRunExecutor(real) if dry_run else real
@@ -147,8 +167,16 @@ def cmd_routines(args: argparse.Namespace) -> int:
 def cmd_check(args: argparse.Namespace) -> int:
     from .executor import PyAutoGUIExecutor
 
+    from .mac_input import accessibility_trusted, screen_recording_allowed
+
     ex = PyAutoGUIExecutor()
-    print(f"platform: {ex.platform}; model screen: {ex.screen.width}x{ex.screen.height}")
+    print(f"platform: {ex.platform}")
+    print(f"display: {ex.describe_scaling()}")
+    labels = {True: "allowed", False: "NOT allowed", None: "n/a"}
+    print(f"accessibility (clicks/keys): {labels[accessibility_trusted()]}")
+    print(f"screen recording: {labels[screen_recording_allowed()]}")
+    if ex.platform == "macos":
+        print(f"key combos via Quartz with modifier flags: {'yes' if ex._mac is not None else 'NO (pyobjc Quartz missing)'}")
     png = ex.screenshot()
     print(f"screenshot ok: {len(png):,} bytes")
     has_key = bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))

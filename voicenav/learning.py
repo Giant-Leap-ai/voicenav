@@ -31,7 +31,7 @@ from .providers.base import CaptureFn, GoalProvider, GoalSession, Turn
 # Observation-only actions: dropped from a routine, they change nothing on screen.
 OBSERVE_ONLY = frozenset({"screenshot", "zoom", "cursor_position"})
 # Actions that need no screen position, so they replay reliably.
-POSITION_FREE = frozenset({"key", "type", "wait", "hold_key"})
+POSITION_FREE = frozenset({"key", "type", "wait", "hold_key", "open_app"})
 
 _FILLER_PREFIX = re.compile(
     r"^(?:(?:hey |ok |okay )?computer[, ]+)?(?:(?:please|can you|could you|would you|i want you to|go ahead and)\s+)*"

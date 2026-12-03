@@ -12,13 +12,35 @@ import base64
 import os
 from typing import Any
 
-from ..actions import COMPUTER_MEMBERS, IMAGE_MEMBERS, Action, ActionResult, ScreenInfo
+from ..actions import COMPUTER_MEMBERS, EXTRA_ACTIONS, IMAGE_MEMBERS, Action, ActionResult, ScreenInfo
 from .base import CaptureFn, GoalProvider, GoalSession, ProviderError, Turn, system_prompt
 
 DEFAULT_MODEL = "claude-opus-5-5"
 DEFAULT_EFFORT = "high"
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 MAX_PAUSE_CONTINUES = 3
+
+OPEN_APP_TOOL: dict[str, Any] = {
+    "name": "open_app",
+    "description": (
+        "Open an application by name, or bring it to the front if it is already running. "
+        "On macOS this runs `open -a <name>`. Use it whenever the goal needs an app: it is "
+        "faster and more reliable than a launcher shortcut, which the user may have rebound. "
+        "Returns an error if no app has that name."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "name": {
+                "type": "string",
+                "description": "The app's name as it appears in Applications, e.g. Notes, Safari, Microsoft Word.",
+            }
+        },
+        "required": ["name"],
+        "additionalProperties": False,
+    },
+    "strict": True,
+}
 
 
 def _png_block(png: bytes) -> dict[str, Any]:
@@ -61,6 +83,8 @@ class ClaudeGoalSession(GoalSession):
         self.messages: list[dict[str, Any]] = []
         # tool_use ids of the last turn whose results we still owe the API.
         self._pending_ids: list[str] = []
+        # ids of calls to our own tools (not toolset members): their results carry no toolset_name.
+        self._custom_ids: set[str] = set()
 
     # -- GoalSession ---------------------------------------------------------------
 
@@ -100,13 +124,11 @@ class ClaudeGoalSession(GoalSession):
 
     # -- internals -----------------------------------------------------------------
 
-    @staticmethod
-    def _tool_result(tool_id: str, result: ActionResult | None) -> dict[str, Any]:
-        block: dict[str, Any] = {
-            "type": "tool_result",
-            "tool_use_id": tool_id,
-            "toolset_name": "computer",
-        }
+    def _tool_result(self, tool_id: str, result: ActionResult | None) -> dict[str, Any]:
+        block: dict[str, Any] = {"type": "tool_result", "tool_use_id": tool_id}
+        if tool_id not in self._custom_ids:
+            block["toolset_name"] = "computer"
+
         if result is None:
             block["is_error"] = True
             block["content"] = "Not run: the goal was interrupted before this action."
@@ -124,7 +146,7 @@ class ClaudeGoalSession(GoalSession):
             model=self._model,
             max_tokens=self._max_tokens,
             system=self._system,
-            tools=[{"type": "computer_toolset_20260801"}],
+            tools=[{"type": "computer_toolset_20260801"}, OPEN_APP_TOOL],
             thinking={"type": "adaptive"},
             output_config={"effort": self._effort},
             # Caches the tools + system prefix and the growing history between steps.
@@ -192,9 +214,15 @@ class ClaudeGoalSession(GoalSession):
             if hasattr(raw_input, "model_dump"):
                 raw_input = raw_input.model_dump(exclude_none=True)
             self._pending_ids.append(tool_id)
-            if _field(block, "toolset_name") == "computer" and name in COMPUTER_MEMBERS:
+            toolset = _field(block, "toolset_name")
+            if toolset == "computer" and name in COMPUTER_MEMBERS:
+                actions.append(Action(name=name, input=dict(raw_input), id=tool_id))
+            elif not toolset and name in EXTRA_ACTIONS:
+                self._custom_ids.add(tool_id)
                 actions.append(Action(name=name, input=dict(raw_input), id=tool_id))
             else:
+                if not toolset:
+                    self._custom_ids.add(tool_id)
                 bad.append(tool_id)
                 actions.append(Action(name=f"unsupported:{name}", input=dict(raw_input), id=tool_id))
 

@@ -32,6 +32,11 @@ COMPUTER_MEMBERS: frozenset[str] = frozenset(
     }
 )
 
+# Our own actions beyond the toolset. open_app launches or focuses an app by name
+# (``open -a`` on macOS) instead of driving a launcher whose shortcut may be rebound.
+EXTRA_ACTIONS: frozenset[str] = frozenset({"open_app"})
+ALL_ACTIONS: frozenset[str] = COMPUTER_MEMBERS | EXTRA_ACTIONS
+
 # Members whose result must carry an image.
 IMAGE_MEMBERS: frozenset[str] = frozenset({"screenshot", "zoom"})
 

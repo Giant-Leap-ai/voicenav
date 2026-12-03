@@ -14,7 +14,7 @@ import os
 import urllib.request
 from typing import Any, Callable
 
-from ..actions import COMPUTER_MEMBERS, Action, ActionResult, ScreenInfo
+from ..actions import ALL_ACTIONS, Action, ActionResult, ScreenInfo
 from .base import CaptureFn, GoalProvider, GoalSession, ProviderError, Turn, system_prompt
 
 DEFAULT_HOST = "http://localhost:11434"
@@ -30,6 +30,7 @@ Each action is {"name": <one of the names below>, "input": {...}}:
 - type: {"text": "..."}
 - key: {"text": "ctrl+s"}  (keys joined with +; use cmd on macOS)
 - wait: {"duration": seconds}
+- open_app: {"name": "Notes"}  (opens or focuses an app by name; prefer this to a launcher)
 Set "done": true with an empty "actions" list when the goal is finished, or when you need \
 to ask the user something; put the sentence to say aloud in "message". You will get a new \
 screenshot after your actions run.\
@@ -145,7 +146,7 @@ class OllamaGoalSession(GoalSession):
         actions = []
         for i, a in enumerate(obj.get("actions") or []):
             name = a.get("name") if isinstance(a, dict) else None
-            if name not in COMPUTER_MEMBERS:
+            if name not in ALL_ACTIONS:
                 raise ValueError(f"unknown action {name!r}")
             inp = a.get("input") or {}
             if not isinstance(inp, dict):

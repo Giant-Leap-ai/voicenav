@@ -108,7 +108,10 @@ class PyAutoGUIExecutor(Executor):
         scroll_clicks_per_unit: int | None = None,
         sleep: Callable[[float], None] = time.sleep,
         settle_seconds: float = 0.15,
+        mac_input: Any | None = None,
+        launcher: Callable[[str, str], None] | None = None,
     ) -> None:
+        injected = gui is not None
         if gui is None:
             gui = import_pyautogui()
         self._gui = gui
@@ -116,6 +119,17 @@ class PyAutoGUIExecutor(Executor):
         self._sleep = sleep
         self._settle = settle_seconds
         self.platform = platform or current_platform()
+        self._launch = launcher or launch_app
+        # Quartz input with explicit modifier flags; pyautogui's own combos don't reach
+        # system shortcuts on macOS. See mac_input.py.
+        self._mac = mac_input
+        if self._mac is None and self.platform == "macos" and not injected:
+            try:
+                from .mac_input import MacInput
+
+                self._mac = MacInput()
+            except ImportError:
+                self._mac = None
         # macOS wheel "clicks" are tiny compared with Windows/Linux.
         self._scroll_unit = scroll_clicks_per_unit or (10 if self.platform == "macos" else 3)
 
@@ -129,6 +143,18 @@ class PyAutoGUIExecutor(Executor):
         )
 
     # -- coordinate conversion -----------------------------------------------------
+
+    def describe_scaling(self) -> str:
+        try:
+            pw, ph = self._grab_physical().size
+        except Exception as exc:  # pragma: no cover - diagnostic only
+            return f"logical {self._logical[0]}x{self._logical[1]}; capture failed: {exc}"
+        return (
+            f"physical {pw}x{ph} -> logical {self._logical[0]}x{self._logical[1]} "
+            f"-> model {self.screen.width}x{self.screen.height} "
+            f"(model x{self._logical[0] / self.screen.width:.2f} = logical, "
+            f"logical x{pw / self._logical[0]:.2f} = physical)"
+        )
 
     def to_logical(self, x: float, y: float) -> tuple[int, int]:
         lx = round(x * self._logical[0] / self.screen.width)
@@ -212,6 +238,11 @@ class PyAutoGUIExecutor(Executor):
 
     def _click(self, inp: dict[str, Any], button: str, clicks: int) -> None:
         xy = self._xy(inp)
+        mods = split_combo(inp["text"], self.platform) if inp.get("text") else []
+        if mods and self._mac is not None:
+            x, y = xy if xy is not None else self._gui.position()
+            self._mac.click(int(x), int(y), button, clicks, mods)
+            return
 
         def go() -> None:
             if xy is None:
@@ -302,13 +333,24 @@ class PyAutoGUIExecutor(Executor):
             self._gui.write(text, interval=0.01)
             return
         # pyautogui.write drops non-ASCII; paste those through the clipboard instead.
-        _paste(text, self._gui, self.platform)
+        _paste(text, self._gui, self.platform, self._mac)
+
+    def _do_open_app(self, inp: dict[str, Any]) -> str:
+        name = str(inp.get("name", "")).strip()
+        if not name:
+            raise ValueError("open_app needs a name")
+        self._launch(name, self.platform)
+        self._sleep(1.0)  # let the window come forward before the next screenshot
+        return f"Opened {name}; take a screenshot to confirm it is in front."
 
     def _do_key(self, inp: dict[str, Any]) -> None:
         keys = split_combo(inp["text"], self.platform)
         repeat = max(1, min(100, int(inp.get("repeat", 1))))
+        use_mac = self._mac is not None and self._mac.can_type(keys)
         for _ in range(repeat):
-            if len(keys) == 1:
+            if use_mac:
+                self._mac.combo(keys)
+            elif len(keys) == 1:
                 self._gui.press(keys[0])
             else:
                 self._gui.hotkey(*keys)
@@ -316,6 +358,9 @@ class PyAutoGUIExecutor(Executor):
     def _do_hold_key(self, inp: dict[str, Any]) -> None:
         keys = split_combo(inp["text"], self.platform)
         duration = min(300.0, float(inp.get("duration", 1)))
+        if self._mac is not None and self._mac.can_type(keys):
+            self._mac.hold(keys, duration)
+            return
         for k in keys:
             self._gui.keyDown(k)
         try:
@@ -381,12 +426,38 @@ def _mss_grab() -> Any:
         return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
 
 
-def _paste(text: str, gui: Any, platform: str) -> None:
+def launch_app(name: str, platform: str) -> None:
+    """Open or bring forward an app by name, without going through any launcher UI."""
+    import shutil
+    import subprocess
+
+    if platform == "macos":
+        proc = subprocess.run(["open", "-a", name], capture_output=True, text=True, timeout=30)
+        if proc.returncode != 0:
+            msg = (proc.stderr or proc.stdout).strip() or f"open -a exited {proc.returncode}"
+            raise RuntimeError(f"{msg}. Check the exact app name, or open it another way.")
+    elif platform == "windows":
+        subprocess.run(["cmd", "/c", "start", "", name], check=True, timeout=30)
+    else:
+        if shutil.which("gtk-launch"):
+            proc = subprocess.run(["gtk-launch", name.lower()], capture_output=True, text=True, timeout=30)
+            if proc.returncode == 0:
+                return
+        exe = shutil.which(name) or shutil.which(name.lower())
+        if exe is None:
+            raise RuntimeError(f"No application named {name!r} found.")
+        subprocess.Popen([exe], start_new_session=True)
+
+
+def _paste(text: str, gui: Any, platform: str, mac: Any | None = None) -> None:
     import subprocess
 
     if platform == "macos":
         subprocess.run(["pbcopy"], input=text.encode("utf-8"), check=True)
-        gui.hotkey("command", "v")
+        if mac is not None:
+            mac.combo(["command", "v"])
+        else:
+            gui.hotkey("command", "v")
     elif platform == "windows":
         subprocess.run(["clip"], input=text.encode("utf-16le"), check=True)
         gui.hotkey("ctrl", "v")

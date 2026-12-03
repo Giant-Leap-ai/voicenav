@@ -62,7 +62,8 @@ def test_first_request_shape_uses_toolset_fallbacks_and_adaptive_thinking():
 
     call = client.messages.calls[0]
     assert call["model"] == "claude-opus-5-5"
-    assert call["tools"] == [{"type": "computer_toolset_20260801"}]
+    assert call["tools"][0] == {"type": "computer_toolset_20260801"}
+    assert call["tools"][1]["name"] == "open_app" and call["tools"][1]["strict"] is True
     assert call["betas"] == [FALLBACK_BETA]
     assert call["fallbacks"] == "default"
     assert call["thinking"] == {"type": "adaptive"}
@@ -161,3 +162,26 @@ def test_non_toolset_tool_use_becomes_unsupported_action():
     r = message([{"type": "tool_use", "id": "z", "name": "mystery", "input": {}, "caller": {"type": "direct"}}], "tool_use")
     turn = ClaudeProvider(FakeClient([r])).new_session(SCREEN, png).start("x")
     assert turn.actions[0].name == "unsupported:mystery"
+
+
+def test_open_app_is_our_tool_and_its_result_has_no_toolset_name():
+    r1 = message(
+        [{"type": "tool_use", "id": "o", "name": "open_app", "input": {"name": "Notes"}, "caller": {"type": "direct"}},
+         tool_use("s", "screenshot")],
+        "tool_use",
+    )
+    client = FakeClient([r1, message([{"type": "text", "text": "Notes is open."}], "end_turn")])
+    session = ClaudeProvider(client).new_session(SCREEN, png)
+    turn = session.start("open notes")
+    assert [(a.name, a.input) for a in turn.actions] == [("open_app", {"name": "Notes"}), ("screenshot", {})]
+    session.resume([ActionResult(turn.actions[0], text="Opened Notes."), ActionResult(turn.actions[1], image_png=png())])
+    blocks = client.messages.calls[1]["messages"][2]["content"]
+    assert "toolset_name" not in blocks[0] and blocks[0]["content"] == "Opened Notes."
+    assert blocks[1]["toolset_name"] == "computer"
+
+
+def test_prompt_prefers_open_app_and_distrusts_shortcuts():
+    client = FakeClient([message([{"type": "text", "text": "ok"}], "end_turn")])
+    ClaudeProvider(client).new_session(SCREEN, png).start("x")
+    system = client.messages.calls[0]["system"]
+    assert "open_app" in system and "rebound" in system
