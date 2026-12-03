@@ -129,3 +129,22 @@ def test_stop_cancels_pending_question(home):
     app.handle("computer open it")
     app.handle("cancel")
     assert runner.awaiting_reply is False
+
+
+@pytest.mark.parametrize(
+    "said,app",
+    [
+        ("open notes", "Notes"),
+        ("Computer, open the Notes app.", "Notes"),
+        ("launch Microsoft Word", "Microsoft Word"),
+        ("switch to safari please", "Safari"),
+        ("open my email and archive the newsletter", None),
+        ("open the file budget.xlsx", None),
+        ("open google.com", None),
+        ("check my calendar", None),
+    ],
+)
+def test_match_open_app(said, app):
+    from voicenav.intents import match_open_app
+
+    assert match_open_app(said) == app

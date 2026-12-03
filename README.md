@@ -68,7 +68,7 @@ whether the first two are on.
 | `.venv/bin/voicenav listen --input stdin --mute` | type instead of speaking |
 | `.venv/bin/voicenav routines candidates` | what could become a shortcut |
 
-Apps open through `open_app` (`open -a <name>`), not Spotlight, so it doesn't matter what
+"Open X", "launch X" and "switch to X" skip the model entirely and run `open -a X`. Otherwise apps open through `open_app` (`open -a <name>`), not Spotlight, so it doesn't matter what
 cmd+space is bound to. Key combos are posted through Quartz with explicit modifier flags,
 because pyautogui's own combos don't reach system shortcuts on macOS.
 

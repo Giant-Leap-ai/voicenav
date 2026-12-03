@@ -125,3 +125,22 @@ def test_logging_can_be_disabled(home):
     log = RunLog(enabled=False)
     GoalRunner([_claude_run([Turn(done=True, message="ok")])], FakeExecutor(), run_log=log).run("x")
     assert log.records() == []
+
+
+def test_open_app_fast_path_skips_claude():
+    from voicenav.intents import IntentProvider
+
+    cloud = _claude_run([Turn(done=True, message="should not run")])
+    ex = FakeExecutor()
+    out = GoalRunner([IntentProvider(), cloud], ex).run("computer, open notes please")
+    assert out.provider == "intent" and out.message == "Opened Notes."
+    assert [(a.name, a.input) for a in ex.ran] == [("open_app", {"name": "Notes"})]
+    assert cloud.sessions == []
+
+
+def test_open_app_fast_path_falls_back_to_claude_when_app_missing():
+    from voicenav.intents import IntentProvider
+
+    cloud = _claude_run([Turn(done=True, message="Found it another way.")])
+    out = GoalRunner([IntentProvider(), cloud], FakeExecutor(fail={"open_app"})).run("open frobnicator")
+    assert out.provider == "claude" and "previous attempt" in cloud.sessions[0].started_with

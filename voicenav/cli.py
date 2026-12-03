@@ -8,6 +8,7 @@ import os
 import sys
 from typing import Sequence
 
+from . import BUILD, __version__
 from .actions import Action, ActionResult
 from .goal_mode import GoalRunner
 from .learning import RoutineProvider, RoutineStore, RunLog
@@ -16,9 +17,12 @@ from .providers import GoalProvider, make_provider
 
 def build_chain(primary: str, *, routines: bool, local: str | None) -> list[GoalProvider]:
     """Cheapest first: saved routines, then the optional local model, then ``primary``."""
+    from .intents import IntentProvider
+
     chain: list[GoalProvider] = []
     if routines:
         chain.append(RoutineProvider())
+    chain.append(IntentProvider())
     if local and local != primary:
         chain.append(make_provider(local))
     chain.append(make_provider(primary))
@@ -62,6 +66,7 @@ def _permission_warnings() -> list[str]:
 def _make_executor(dry_run: bool):
     from .executor import DryRunExecutor, PyAutoGUIExecutor
 
+    print(f"voicenav {__version__} ({BUILD})", file=sys.stderr)
     for warning in _permission_warnings():
         print(f"⚠️  {warning}", file=sys.stderr)
 
@@ -170,6 +175,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     from .mac_input import accessibility_trusted, screen_recording_allowed
 
     ex = PyAutoGUIExecutor()
+    print(f"voicenav {__version__} ({BUILD})")
     print(f"platform: {ex.platform}")
     print(f"display: {ex.describe_scaling()}")
     labels = {True: "allowed", False: "NOT allowed", None: "n/a"}
@@ -187,6 +193,7 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="voicenav", description=__doc__)
+    parser.add_argument("--version", action="version", version=f"voicenav {__version__} ({BUILD})")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("goal", help="carry out one goal, typed")
