@@ -34,7 +34,9 @@ COMPUTER_MEMBERS: frozenset[str] = frozenset(
 
 # Our own actions beyond the toolset. open_app launches or focuses an app by name
 # (``open -a`` on macOS) instead of driving a launcher whose shortcut may be rebound.
-EXTRA_ACTIONS: frozenset[str] = frozenset({"open_app"})
+# The ui_* actions act on the macOS accessibility tree (see ax.py): by element, not pixel.
+UI_ACTIONS: frozenset[str] = frozenset({"ui_tree", "ui_press", "ui_set_value", "ui_menu"})
+EXTRA_ACTIONS: frozenset[str] = frozenset({"open_app"}) | UI_ACTIONS
 ALL_ACTIONS: frozenset[str] = COMPUTER_MEMBERS | EXTRA_ACTIONS
 
 # Members whose result must carry an image.
@@ -48,6 +50,9 @@ class Action:
     name: str
     input: dict[str, Any] = field(default_factory=dict)
     id: str | None = None  # the backend's call id, echoed back on the result
+    # A position-free equivalent recorded while this action ran (a click on a button becomes
+    # "press the button labelled X"). Routines replay this instead of the original.
+    replay: "Action | None" = field(default=None, compare=False, repr=False)
 
     def describe(self) -> str:
         args = ", ".join(f"{k}={v!r}" for k, v in self.input.items())
@@ -61,6 +66,7 @@ class ActionResult:
     text: str | None = None
     image_png: bytes | None = None
     error: str | None = None
+    replay: Action | None = None  # see Action.replay
 
     @classmethod
     def failure(cls, action: Action, error: str) -> "ActionResult":
@@ -74,3 +80,4 @@ class ScreenInfo:
     width: int
     height: int
     platform: str  # "macos", "windows" or "linux"
+    ax: bool = False  # the accessibility helper is running: ui_* actions work

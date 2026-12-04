@@ -36,6 +36,14 @@ to ask the user something; put the sentence to say aloud in "message". You will 
 screenshot after your actions run.\
 """
 
+UI_ACTIONS_HELP = """
+Accessibility actions (macOS; prefer these to clicking coordinates for native apps):
+- ui_tree: {} lists the front window's controls with ids like e12
+- ui_press: {"element": "e12"} or {"name": "Save"} presses a control (focuses a text field)
+- ui_set_value: {"element": "e12", "text": "..."} replaces a text field's contents
+- ui_menu: {"path": ["File", "New Note"]} chooses a menu command; ["File"] lists that menu\
+"""
+
 RESPONSE_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -76,7 +84,8 @@ class OllamaGoalSession(GoalSession):
         self._model = model
         self._capture = capture
         self.messages: list[dict[str, Any]] = [
-            {"role": "system", "content": system_prompt(screen) + "\n\n" + ACTIONS_HELP}
+            {"role": "system", "content": system_prompt(screen) + "\n\n" + ACTIONS_HELP
+             + (UI_ACTIONS_HELP if screen.ax else "")}
         ]
 
     def _screen_message(self, text: str) -> dict[str, Any]:

@@ -6,17 +6,24 @@ Three coordinate spaces are in play:
 - model space: the downscaled screenshot the backend sees (long edge <= ``max_long_edge``).
 
 Backends only ever see model space; this module converts in both directions.
+
+On macOS, when the accessibility helper is built (see ax.py), the executor also runs the
+ui_* actions, which act on named elements, and it ties each plain left click to the element
+under the pointer so a routine can replay "press Send" rather than a coordinate.
 """
 
 from __future__ import annotations
 
 import io
+import json
+import os
 import sys
 import time
 from abc import ABC, abstractmethod
 from typing import Any, Callable
 
 from .actions import Action, ActionResult, ScreenInfo
+from .ax import RETRYABLE, AXClient, AXError, clean_locator, describe_node, frame_center, render_menu, render_tree
 
 MAX_ZOOM_EDGE = 2576  # the model's long-edge image limit
 DEFAULT_LONG_EDGE = 1280
@@ -110,6 +117,9 @@ class PyAutoGUIExecutor(Executor):
         settle_seconds: float = 0.15,
         mac_input: Any | None = None,
         launcher: Callable[[str, str], None] | None = None,
+        ax: Any | None = None,
+        record_elements: bool | None = None,
+        locator_wait: float = 2.0,
     ) -> None:
         injected = gui is not None
         if gui is None:
@@ -130,6 +140,16 @@ class PyAutoGUIExecutor(Executor):
                 self._mac = MacInput()
             except ImportError:
                 self._mac = None
+        # Accessibility helper: element-level actions and click-to-element recording.
+        self._ax = ax
+        self.ax_problem: str | None = None
+        if self._ax is None and self.platform == "macos" and not injected:
+            self._ax = _discover_ax(self)
+        if record_elements is None:
+            record_elements = os.environ.get("VOICENAV_AX_RECORD", "1") != "0"
+        self._record = record_elements
+        self._locator_wait = locator_wait
+        self._replay: Action | None = None
         # macOS wheel "clicks" are tiny compared with Windows/Linux.
         self._scroll_unit = scroll_clicks_per_unit or (10 if self.platform == "macos" else 3)
 
@@ -140,6 +160,7 @@ class PyAutoGUIExecutor(Executor):
             width=max(1, round(self._logical[0] * scale)),
             height=max(1, round(self._logical[1] * scale)),
             platform=self.platform,
+            ax=self._ax is not None,
         )
 
     # -- coordinate conversion -----------------------------------------------------
@@ -208,15 +229,18 @@ class PyAutoGUIExecutor(Executor):
         handler = getattr(self, "_do_" + action.name, None)
         if handler is None:
             return ActionResult.failure(action, f"Action {action.name!r} is not supported here.")
+        self._replay = None
         try:
             out = handler(action.input)
+        except AXError as exc:
+            return ActionResult.failure(action, str(exc))
         except Exception as exc:  # report to the model rather than crash the goal
             return ActionResult.failure(action, f"{type(exc).__name__}: {exc}")
         if isinstance(out, bytes):
             return ActionResult(action=action, image_png=out)
-        if action.name not in ("screenshot", "zoom", "cursor_position", "wait"):
+        if action.name not in ("screenshot", "zoom", "cursor_position", "wait", "ui_tree"):
             self._sleep(self._settle)
-        return ActionResult(action=action, text=out if isinstance(out, str) else "OK")
+        return ActionResult(action=action, text=out if isinstance(out, str) else "OK", replay=self._replay)
 
     def _xy(self, inp: dict[str, Any], key: str = "coordinate") -> tuple[int, int] | None:
         c = inp.get(key)
@@ -239,6 +263,8 @@ class PyAutoGUIExecutor(Executor):
     def _click(self, inp: dict[str, Any], button: str, clicks: int) -> None:
         xy = self._xy(inp)
         mods = split_combo(inp["text"], self.platform) if inp.get("text") else []
+        if button == "left" and clicks == 1 and not mods and xy is not None:
+            self._record_element_at(*xy)
         if mods and self._mac is not None:
             x, y = xy if xy is not None else self._gui.position()
             self._mac.click(int(x), int(y), button, clicks, mods)
@@ -372,6 +398,119 @@ class PyAutoGUIExecutor(Executor):
     def _do_wait(self, inp: dict[str, Any]) -> None:
         self._sleep(min(300.0, float(inp.get("duration", 1))))
 
+    # -- accessibility (ui_*) ------------------------------------------------------
+
+    def _need_ax(self) -> Any:
+        if self._ax is None:
+            raise AXError(
+                "unavailable",
+                self.ax_problem or "The accessibility helper isn't available here; use screenshots and clicks.",
+            )
+        return self._ax
+
+    def _record_element_at(self, lx: int, ly: int) -> None:
+        """Before a plain left click: note which element is under the pointer, so the click can
+        be replayed later as a press on that element. Only a uniquely labelled element counts."""
+        if self._ax is None or not self._record:
+            return
+        try:
+            hit = self._ax.call("hit", x=float(lx), y=float(ly))
+        except AXError:
+            return
+        loc = hit.get("locator")
+        if hit.get("actionable") and loc and loc.get("count") == 1:
+            self._replay = Action(name="ui_press", input={"locator": clean_locator(loc)})
+
+    def _target(self, inp: dict[str, Any]) -> dict[str, Any]:
+        if inp.get("element"):
+            return {"element": str(inp["element"])}
+        if isinstance(inp.get("locator"), dict):
+            return {"locator": inp["locator"]}
+        if inp.get("name"):
+            return {"name": str(inp["name"]), "app": inp.get("app")}
+        raise ValueError("give element (an id from ui_tree) or name")
+
+    def _ax_target_call(self, method: str, inp: dict[str, Any], **extra: Any) -> dict[str, Any]:
+        """Call an element method. A replayed locator gets a short grace period, because the
+        window it lives in may still be opening."""
+        ax = self._need_ax()
+        target = self._target(inp)
+        record = "locator" not in target and self._record
+        tries = max(1, int(self._locator_wait / 0.15)) if "locator" in target else 1
+        for i in range(tries):
+            try:
+                return ax.call(method, want_locator=record or None, **target, **extra)
+            except AXError as exc:
+                if exc.code not in RETRYABLE or i == tries - 1 or "locator" not in target:
+                    raise
+                self._sleep(0.15)
+        raise AssertionError("unreachable")
+
+    def _remember(self, name: str, inp: dict[str, Any], res: dict[str, Any], **extra: Any) -> None:
+        if "locator" in inp:
+            return  # already position-free; the action itself is the replay
+        loc = res.get("locator")
+        if loc and loc.get("count") == 1:
+            self._replay = Action(name=name, input={"locator": clean_locator(loc), **extra})
+
+    def _do_ui_tree(self, inp: dict[str, Any]) -> str:
+        tree = self._need_ax().call(
+            "tree",
+            app=inp.get("app") or None,
+            scope=inp.get("scope") or "window",
+            max_nodes=int(inp.get("max_elements", 200)),
+        )
+        return render_tree(tree, self.to_model)
+
+    def _do_ui_press(self, inp: dict[str, Any]) -> str:
+        try:
+            res = self._ax_target_call("press", inp)
+        except AXError as exc:
+            center = frame_center(exc.data.get("frame")) if exc.code == "no_action" else None
+            if center is None:
+                raise
+            # No press action (a custom-drawn control): click the middle of its current frame.
+            # Still element-targeted, because the frame was looked up just now.
+            x, y = round(center[0]), round(center[1])
+            self._gui.click(x=x, y=y, button="left", clicks=1, interval=0.05)
+            return f"{exc} Clicked the middle of it instead; check it worked."
+        self._remember("ui_press", inp, res)
+        what = describe_node(res.get("element", {}))
+        verb = {"AXFocused": "Focused", "AXSelected": "Selected"}.get(res.get("done", ""), "Pressed")
+        note = f" {res['note']}" if res.get("note") else ""
+        return f"{verb} {what}.{note}"
+
+    def _do_ui_set_value(self, inp: dict[str, Any]) -> str:
+        text = inp.get("text")
+        if text is None:
+            raise ValueError("ui_set_value needs text")
+        res = self._ax_target_call("set_value", inp, text=str(text))
+        self._remember("ui_set_value", inp, res, text=str(text))
+        node = res.get("element", {})
+        return f"Set {describe_node(node)} to {json.dumps(node.get('value', text), ensure_ascii=False)}."
+
+    def _do_ui_menu(self, inp: dict[str, Any]) -> str:
+        path = inp.get("path") or []
+        if isinstance(path, str):
+            path = [p.strip() for p in path.split(">") if p.strip()]
+        res = self._need_ax().call("menu", app=inp.get("app") or None, path=[str(p) for p in path])
+        return render_menu(res)
+
+
+def _discover_ax(ex: "PyAutoGUIExecutor") -> Any | None:
+    client = AXClient.discover()
+    if client is None:
+        return None
+    try:
+        trusted = client.call("ping").get("trusted")
+    except AXError:
+        trusted = False
+    if not trusted:
+        ex.ax_problem = "Accessibility is off for this terminal, so ui_* actions can't run."
+        client.close()
+        return None
+    return client
+
 
 class DryRunExecutor(Executor):
     """Takes real screenshots but only logs what it would have done."""
@@ -385,7 +524,9 @@ class DryRunExecutor(Executor):
         return self._inner.screenshot()
 
     def execute(self, action: Action) -> ActionResult:
-        if action.name in ("screenshot", "zoom", "cursor_position"):
+        if action.name in ("screenshot", "zoom", "cursor_position", "ui_tree"):
+            return self._inner.execute(action)
+        if action.name == "ui_menu" and not (action.input.get("path") or []):
             return self._inner.execute(action)
         self._log(f"[dry run] {action.describe()}")
         return ActionResult(action=action, text="OK (dry run: not actually performed)")

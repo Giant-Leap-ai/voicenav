@@ -185,3 +185,32 @@ def test_prompt_prefers_open_app_and_distrusts_shortcuts():
     ClaudeProvider(client).new_session(SCREEN, png).start("x")
     system = client.messages.calls[0]["system"]
     assert "open_app" in system and "rebound" in system
+
+
+def test_ui_tools_are_offered_only_with_the_accessibility_helper():
+    client = FakeClient([message([{"type": "text", "text": "ok"}], "end_turn")] * 2)
+    ClaudeProvider(client).new_session(SCREEN, png).start("x")
+    assert [t.get("name") for t in client.messages.calls[0]["tools"]] == [None, "open_app"]
+    ClaudeProvider(client).new_session(ScreenInfo(1280, 800, "macos", ax=True), png).start("x")
+    names = [t.get("name") for t in client.messages.calls[1]["tools"]]
+    assert names == [None, "open_app", "ui_tree", "ui_press", "ui_set_value", "ui_menu"]
+    assert "ui_tree" in client.messages.calls[1]["system"]
+
+
+def test_ui_tool_calls_become_actions_and_results_have_no_toolset_name():
+    client = FakeClient([
+        message(
+            [{"type": "tool_use", "id": "u1", "name": "ui_tree", "input": {}, "caller": {"type": "direct"}},
+             {"type": "tool_use", "id": "u2", "name": "ui_press", "input": {"element": "e4"}, "caller": {"type": "direct"}}],
+            "tool_use",
+        ),
+        message([{"type": "text", "text": "Done."}], "end_turn"),
+    ])
+    session = ClaudeProvider(client).new_session(ScreenInfo(1280, 800, "macos", ax=True), png)
+    turn = session.start("press send")
+    assert [(a.name, a.input) for a in turn.actions] == [("ui_tree", {}), ("ui_press", {"element": "e4"})]
+    session.resume([ActionResult(turn.actions[0], text="[e4] Button \"Send\""), ActionResult(turn.actions[1], text="Pressed")])
+    results = client.messages.calls[1]["messages"][-1]["content"]
+    assert [r["tool_use_id"] for r in results] == ["u1", "u2"]
+    assert all("toolset_name" not in r for r in results)
+    assert results[0]["content"] == "[e4] Button \"Send\""

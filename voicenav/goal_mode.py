@@ -9,7 +9,7 @@ changed the screen.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, Sequence
 
 from .actions import Action, ActionResult
@@ -162,7 +162,7 @@ class GoalRunner:
                 result = self.executor.execute(action)
                 self._emit("result", result)
                 results.append(result)
-                ran.append(action)
+                ran.append(replace(action, replay=result.replay) if result.replay else action)
             steps += 1
             try:
                 turn = session.resume(results)

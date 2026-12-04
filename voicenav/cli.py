@@ -1,4 +1,4 @@
-"""Command line entry point: ``voicenav goal|listen|routines|check``."""
+"""Command line entry point: ``voicenav goal|listen|routines|ui|check``."""
 
 from __future__ import annotations
 
@@ -71,7 +71,23 @@ def _make_executor(dry_run: bool):
         print(f"⚠️  {warning}", file=sys.stderr)
 
     real = PyAutoGUIExecutor(max_long_edge=int(os.environ.get("VOICENAV_MAX_EDGE", "1280")))
+    if real.platform == "macos":
+        print(f"accessibility helper: {_ax_status(real)}", file=sys.stderr)
     return DryRunExecutor(real) if dry_run else real
+
+
+def _ax_status(ex) -> str:
+    from .ax import default_helper_cmd
+
+    if ex.screen.ax:
+        return "on (controls by name)"
+    if ex.ax_problem:
+        return f"off: {ex.ax_problem}"
+    if os.environ.get("VOICENAV_AX") == "0":
+        return "off (VOICENAV_AX=0)"
+    if default_helper_cmd() is None:
+        return "off: not built (swift build -c release --package-path axhelper)"
+    return "off: the helper didn't answer"
 
 
 def _add_backend_args(p: argparse.ArgumentParser) -> None:
@@ -201,7 +217,7 @@ def cmd_routines(args: argparse.Namespace) -> int:
         cand = run_log.candidate_for(args.key, args.min_runs)
         if cand is None:
             print(f"{args.key!r} is not a candidate (needs {args.min_runs} identical successful runs "
-                  "that use only keys, typing and waits).")
+                  "that use no screen positions; clicks count only when tied to one labelled control).")
             return 1
         store.promote(cand)
         print(f"Saved {args.key!r}.")
@@ -209,6 +225,36 @@ def cmd_routines(args: argparse.Namespace) -> int:
         print("Removed." if store.remove(args.key) else "No such routine.")
         return 0
     return 0
+
+
+def cmd_ui(args: argparse.Namespace) -> int:
+    """Try the accessibility helper by hand: what voicenav sees, without any model."""
+    from .executor import PyAutoGUIExecutor
+
+    ex = PyAutoGUIExecutor()
+    if not ex.screen.ax:
+        print(f"accessibility helper {_ax_status(ex)}")
+        return 1
+    if args.delay > 0:
+        import time
+
+        print(f"Switch to the app you want; reading it in {args.delay:g} seconds...")
+        time.sleep(args.delay)
+    if args.what == "tree":
+        action = Action("ui_tree", {"app": args.app, "scope": "app" if args.all else "window",
+                                    "max_elements": args.max})
+    elif args.what == "press":
+        if not args.args:
+            print("usage: voicenav ui press <label>")
+            return 2
+        action = Action("ui_press", {"name": " ".join(args.args), "app": args.app})
+    else:
+        action = Action("ui_menu", {"path": args.args, "app": args.app})
+    res = ex.execute(action)
+    print(res.text if res.ok else f"error: {res.error}")
+    if res.replay is not None:
+        print(f"replays as: {res.replay.describe()}")
+    return 0 if res.ok else 1
 
 
 def cmd_check(args: argparse.Namespace) -> int:
@@ -225,6 +271,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     print(f"screen recording: {labels[screen_recording_allowed()]}")
     if ex.platform == "macos":
         print(f"key combos via Quartz with modifier flags: {'yes' if ex._mac is not None else 'NO (pyobjc Quartz missing)'}")
+        print(f"accessibility helper: {_ax_status(ex)}")
     png = ex.screenshot()
     print(f"screenshot ok: {len(png):,} bytes")
     has_key = bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
@@ -271,6 +318,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("key", nargs="?")
     p.add_argument("--min-runs", type=int, default=3)
     p.set_defaults(func=cmd_routines)
+
+    p = sub.add_parser("ui", help="try the accessibility helper: tree, press <label>, menu <path...>")
+    p.add_argument("what", choices=["tree", "press", "menu"])
+    p.add_argument("args", nargs="*", help="press: the control's label; menu: path, e.g. File \"New Note\"")
+    p.add_argument("--app", default=None, help="app name or bundle id (default: frontmost)")
+    p.add_argument("--all", action="store_true", help="tree: every window, not just the focused one")
+    p.add_argument("--max", type=int, default=200, help="tree: most elements to list")
+    p.add_argument("--delay", type=float, default=0, help="wait this many seconds first, to switch apps")
+    p.set_defaults(func=cmd_ui)
 
     p = sub.add_parser("check", help="check screen capture and credentials")
     p.set_defaults(func=cmd_check)

@@ -10,5 +10,11 @@ mouse or keyboard. Read README.md for the architecture.
 - Claude calls use the `computer_toolset_20260801` toolset. Results must echo
   `toolset_name: "computer"`, and assistant content must be replayed unchanged.
 - Repeated Claude runs become routines only with the user's spoken yes, and only when they use
-  no screen positions. Do not relax that without asking.
+  no screen positions. Do not relax that without asking. A click counts as position-free only
+  when the accessibility helper tied it to exactly one labelled element (stored as a locator:
+  role + label + app, replayed as an AX press that fails if the element isn't there). Lucas
+  approved this on 2026-12-04.
+- `axhelper/` is a Swift package (`voicenav-ax`) that exposes the macOS accessibility tree over
+  JSON lines; `voicenav/ax.py` is its client. Swift can't be built on Linux, so Python tests use
+  `tests/fake_axhelper.py`. Ask Lucas before adding anything that needs code signing.
 - The run log stores typed text in plain JSONL under `~/.voicenav`; never commit it.

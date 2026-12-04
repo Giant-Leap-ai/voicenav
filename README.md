@@ -14,7 +14,7 @@ mic ──► local Whisper ──► wake word / stop / reply parsing ──►
                       saved routines (free)          local model (Ollama, opt-in)    Claude (default)
                                 └──────────── actions in one shared vocabulary ───────────┘
                                                                   │
-                                                     executor: pyautogui + mss
+                                     executor: pyautogui + mss, plus axhelper (macOS accessibility)
                                                                   │
                                        run log (~/.voicenav/runs.jsonl) ──► routine candidates
 ```
@@ -29,12 +29,21 @@ mic ──► local Whisper ──► wake word / stop / reply parsing ──►
 - **Ollama** is the local backend: a vision model (default `qwen2.5vl:7b`) asked for JSON
   actions under a schema. Nothing leaves the machine. Use `--provider ollama` for
   local-only, or `--local ollama` to try it before Claude.
+- **Accessibility helper** (`axhelper/`, macOS): a small Swift program that reads any app's
+  accessibility tree. Claude gets four extra tools: `ui_tree` (the front window's controls as
+  text, with ids), `ui_press`, `ui_set_value` and `ui_menu` (menu commands by path). For native
+  apps that replaces most screenshot-and-click steps: no image round trip, no missed clicks.
+  Screenshots stay for web content and anything the tree doesn't show. "Click Save" and
+  "press the OK button" go straight to the helper with no model call.
 - **Clarifying questions**: when a request is ambiguous, or before anything that can't be
   undone (sending, buying, deleting, submitting), the backend asks one spoken question
   and waits. Your next utterance is the answer; "cancel" drops it.
 - **Getting cheaper over time**: every run is logged locally. When the same request has
-  succeeded the same way three times through Claude, using only keys, typing and waits,
-  the app offers to save it as a shortcut. Saved shortcuts replay with no model call; one
+  succeeded the same way three times through Claude, using only keys, typing, waits, menu
+  commands and clicks on uniquely labelled controls, the app offers to save it as a shortcut.
+  Each click is checked against the accessibility tree as it happens: a click on the only
+  button labelled "Send" is saved as "press Send in Mail", never as a coordinate, and replay
+  fails cleanly (and hands over to Claude) if that button isn't there. Saved shortcuts replay with no model call; one
   that fails is dropped and the request goes to the next backend.
 - **Finishing a request**: say the wake word, the request, then **"send"**. Pauses don't end
   the request: every piece heard before "send" is joined into one. "Cancel" (or "stop") while
@@ -56,6 +65,15 @@ python3.12 -m venv .venv
 ant auth login
 ```
 
+Build the accessibility helper once (needs Xcode or the Command Line Tools,
+`xcode-select --install`; nothing is signed or notarized, it runs under your terminal's
+Accessibility permission):
+
+```bash
+swift build -c release --package-path axhelper
+axhelper/.build/release/voicenav-ax ping
+```
+
 `ant auth login` stores Claude credentials once. Alternatively, `export ANTHROPIC_API_KEY=...`
 in each new Terminal window.
 
@@ -73,6 +91,9 @@ whether the first two are on.
 | `.venv/bin/voicenav listen --mic shure` | use a specific microphone (index or part of its name) |
 | `.venv/bin/voicenav listen --input stdin --mute` | type instead of speaking |
 | `.venv/bin/voicenav routines candidates` | what could become a shortcut |
+| `.venv/bin/voicenav ui tree --delay 3` | switch to an app; prints its controls as Claude sees them |
+| `.venv/bin/voicenav ui menu --app Notes File` | lists the File menu; add `"New Note"` to choose it |
+| `.venv/bin/voicenav ui press --app Notes "New Note"` | presses a control by its label |
 
 "Open X", "launch X" and "switch to X" skip the model entirely and run `open -a X`. Otherwise apps open through `open_app` (`open -a <name>`), not Spotlight, so it doesn't matter what
 cmd+space is bound to. Key combos are posted through Quartz with explicit modifier flags,
@@ -98,6 +119,9 @@ because pyautogui's own combos don't reach system shortcuts on macOS.
 | `VOICENAV_MAX_EDGE` | `1280` | long edge of screenshots sent to the model |
 | `VOICENAV_LOG` | `1` | `0` stops the run log (it stores typed text) |
 | `VOICENAV_HOME` | `~/.voicenav` | run log, routines |
+| `VOICENAV_AX` | `1` | `0` turns the accessibility helper off (screenshots only) |
+| `VOICENAV_AX_HELPER` | `axhelper/.build/release/voicenav-ax` | path to the helper binary |
+| `VOICENAV_AX_RECORD` | `1` | `0` stops tying clicks to elements (no click routines) |
 
 ## Tests
 
@@ -112,7 +136,10 @@ VOICENAV_LIVE=1 .venv/bin/python -m pytest -m live           # one real goal aga
 - Training a local model on the run log (the log is the dataset; see `voicenav/learning.py`).
 - Fuzzy matching of requests to routines; today a routine matches only the same words
   after filler ("computer", "please", "for me") is stripped.
-- Routines that click. Sequences with screen positions are never saved, because replaying
-  a coordinate blind is unsafe; they need a cheap screen check first.
-- Dictation mode and direct commands ("click Send", "scroll down") without the agent loop.
+- Clicks the helper can't tie to one labelled element (web content, unlabelled icons,
+  several identical buttons) still block a routine from being saved.
+- Chrome-based browsers expose web content only partly; Electron apps are asked to turn
+  their tree on (`AXManualAccessibility`), which works for most.
+- Fuzzy "click X" matching (today the label must be the control's title or description).
+- Dictation mode and other direct commands ("scroll down") without the agent loop.
 - Using the target-speaker VAD from a separate target-speaker VAD project in place of the energy gate.

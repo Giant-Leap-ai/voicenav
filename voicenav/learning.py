@@ -4,8 +4,10 @@ Every goal run is appended to a local JSONL log (utterance, which backend ran it
 actions that actually ran, the outcome). That log does two jobs:
 
 1. Routines, in this release: when the same spoken request has succeeded the same way
-   several times through Claude, and the sequence uses no screen positions (keys, typing,
-   waits only), it becomes a candidate. After the user says yes, it is saved and replayed
+   several times through Claude, and the sequence uses no screen positions, it becomes a
+   candidate. Keys, typing, waits and menu commands qualify, and so do clicks that the
+   accessibility helper could tie to one uniquely labelled element: those are stored as
+   "press the element with this role and label" and replay fails cleanly if it isn't there. After the user says yes, it is saved and replayed
    directly next time, with no model call. If a replay fails, the routine is dropped and
    the request falls through to the next backend.
 2. Training data, later: the log is the dataset for fine-tuning a local model on
@@ -29,9 +31,11 @@ from .actions import Action, ActionResult, ScreenInfo
 from .providers.base import CaptureFn, GoalProvider, GoalSession, Turn
 
 # Observation-only actions: dropped from a routine, they change nothing on screen.
-OBSERVE_ONLY = frozenset({"screenshot", "zoom", "cursor_position"})
+OBSERVE_ONLY = frozenset({"screenshot", "zoom", "cursor_position", "ui_tree"})
 # Actions that need no screen position, so they replay reliably.
-POSITION_FREE = frozenset({"key", "type", "wait", "hold_key", "open_app"})
+POSITION_FREE = frozenset({"key", "type", "wait", "hold_key", "open_app", "ui_menu"})
+# Element actions: replayable only by locator (role + label), never by a session element id.
+BY_LOCATOR = frozenset({"ui_press", "ui_set_value"})
 
 _FILLER_PREFIX = re.compile(
     r"^(?:(?:hey |ok |okay )?computer[, ]+)?(?:(?:please|can you|could you|would you|i want you to|go ahead and)\s+)*"
@@ -56,8 +60,16 @@ def replayable(actions: Iterable[dict[str, Any]]) -> list[dict[str, Any]] | None
     """The actions as a routine, or None if any of them depends on a screen position."""
     out: list[dict[str, Any]] = []
     for a in actions:
+        if a.get("replay"):
+            a = a["replay"]
         name = a["name"]
         if name in OBSERVE_ONLY:
+            continue
+        if name in BY_LOCATOR:
+            inp = a.get("input", {})
+            if "locator" not in inp:
+                return None
+            out.append({"name": name, "input": {k: v for k, v in inp.items() if k != "element"}})
             continue
         if name == "scroll" and "coordinate" not in a.get("input", {}):
             out.append({"name": name, "input": dict(a.get("input", {}))})
@@ -66,6 +78,13 @@ def replayable(actions: Iterable[dict[str, Any]]) -> list[dict[str, Any]] | None
             return None
         out.append({"name": name, "input": dict(a.get("input", {}))})
     return out or None
+
+
+def _action_record(a: Action) -> dict[str, Any]:
+    rec: dict[str, Any] = {"name": a.name, "input": a.input}
+    if a.replay is not None:
+        rec["replay"] = {"name": a.replay.name, "input": a.replay.input}
+    return rec
 
 
 @dataclass
@@ -101,7 +120,7 @@ class RunLog:
             "key": normalize_utterance(utterance),
             "provider": provider,
             "status": status,
-            "actions": [{"name": a.name, "input": a.input} for a in actions],
+            "actions": [_action_record(a) for a in actions],
             "message": message,
         }
         with self.path.open("a", encoding="utf-8") as f:

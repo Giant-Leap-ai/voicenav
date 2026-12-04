@@ -43,6 +43,87 @@ OPEN_APP_TOOL: dict[str, Any] = {
 }
 
 
+UI_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "ui_tree",
+        "description": (
+            "List the controls in the front window from the macOS accessibility tree: buttons, text "
+            "fields, checkboxes, tabs, table rows and so on, one per line, with label, current value "
+            "and an element id like [e12]. Text only, so it is much faster and cheaper than a "
+            "screenshot for finding a control or reading a field. Each line ends with @x,y, the "
+            "element's centre in screenshot coordinates. Ids stay valid until that part of the UI "
+            "changes. Web page content and custom-drawn apps may be missing; use a screenshot then."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "app": {"type": "string", "description": "App name or bundle id. Default: the frontmost app."},
+                "scope": {
+                    "type": "string",
+                    "enum": ["window", "app"],
+                    "description": "window (default): the focused window. app: every window of the app.",
+                },
+                "max_elements": {"type": "integer", "description": "Default 200."},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "ui_press",
+        "description": (
+            "Press a control by its element id from ui_tree: buttons, checkboxes, radio buttons, "
+            "links, tabs, pop-up and menu buttons. A text field gets keyboard focus; a table row gets "
+            "selected. More reliable than clicking coordinates. Or give name instead of element to "
+            "press the single control in the front window with that label."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "element": {"type": "string", "description": "Element id from ui_tree, e.g. e12."},
+                "name": {"type": "string", "description": "The control's visible label, if not using element."},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "ui_set_value",
+        "description": (
+            "Replace the text of a text field, search field or combo box (element id from ui_tree) "
+            "directly through accessibility. Faster than click, select all, type. Some apps, notably "
+            "many web pages, don't notice values set this way: if nothing reacts, click the field "
+            "and use type instead."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "element": {"type": "string", "description": "Element id from ui_tree."},
+                "text": {"type": "string", "description": "The new text, replacing what is there."},
+            },
+            "required": ["element", "text"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "ui_menu",
+        "description": (
+            "Choose a menu-bar command by its path, without opening the menu, e.g. "
+            '["File", "New Note"] or ["Format", "Font", "Bold"]. A path that ends at a menu '
+            '(e.g. ["File"]) lists its items with their keyboard shortcuts instead of choosing one. '
+            "The menu after Apple is named after the app. Acts on the frontmost app unless app is given."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "array", "items": {"type": "string"}},
+                "app": {"type": "string", "description": "App name or bundle id. Default: the frontmost app."},
+            },
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+    },
+]
+
+
 def _png_block(png: bytes) -> dict[str, Any]:
     return {
         "type": "image",
@@ -80,6 +161,9 @@ class ClaudeGoalSession(GoalSession):
         self._max_tokens = max_tokens
         self._use_fallbacks = use_fallbacks
         self._system = system_prompt(screen)
+        self._tools: list[dict[str, Any]] = [{"type": "computer_toolset_20260801"}, OPEN_APP_TOOL]
+        if screen.ax:
+            self._tools += UI_TOOLS
         self.messages: list[dict[str, Any]] = []
         # tool_use ids of the last turn whose results we still owe the API.
         self._pending_ids: list[str] = []
@@ -146,7 +230,7 @@ class ClaudeGoalSession(GoalSession):
             model=self._model,
             max_tokens=self._max_tokens,
             system=self._system,
-            tools=[{"type": "computer_toolset_20260801"}, OPEN_APP_TOOL],
+            tools=self._tools,
             thinking={"type": "adaptive"},
             output_config={"effort": self._effort},
             # Caches the tools + system prefix and the growing history between steps.

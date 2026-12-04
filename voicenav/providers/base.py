@@ -89,6 +89,18 @@ Your final message is read aloud. When you finish, say in one or two plain sente
 you did or what you found. No markdown, lists or URLs unless the user asked for one.\
 """
 
+UI_GUIDE = """
+
+You can also read and act on apps through the macOS accessibility tree, by element rather \
+than by pixel: ui_tree lists the front window's controls with ids, ui_press presses one, \
+ui_set_value fills a text field, ui_menu chooses a menu command. These are faster, cheaper \
+and more reliable than screenshots and coordinates, so prefer them for native apps: call \
+ui_tree to find a control, act on it by id, and call ui_tree again to check the result. Use \
+ui_menu for menu commands instead of hunting for shortcuts. Fall back to screenshots and \
+clicks for web page content, canvases, images, games, or anything ui_tree doesn't show, and \
+take a screenshot whenever you need to see what the screen looks like.\
+"""
+
 LAUNCHERS = {
     "macos": "Spotlight, cmd+space",
     "windows": "the Start menu, the super key",
@@ -104,4 +116,4 @@ def system_prompt(screen: ScreenInfo) -> str:
         launcher=LAUNCHERS.get(screen.platform, "the system app launcher"),
         width=screen.width,
         height=screen.height,
-    )
+    ) + (UI_GUIDE if screen.ax else "")
