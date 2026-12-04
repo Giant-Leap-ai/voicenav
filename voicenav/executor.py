@@ -155,6 +155,7 @@ class PyAutoGUIExecutor(Executor):
         crop_window: bool | None = None,
         grab_region: Callable[[int, int, int, int], Any] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        use_ax: bool = True,
     ) -> None:
         injected = gui is not None
         if gui is None:
@@ -183,7 +184,7 @@ class PyAutoGUIExecutor(Executor):
         # Accessibility helper: element-level actions and click-to-element recording.
         self._ax = ax
         self.ax_problem: str | None = None
-        if self._ax is None and self.platform == "macos" and not injected:
+        if self._ax is None and self.platform == "macos" and not injected and use_ax:
             self._ax = _discover_ax(self)
         if record_elements is None:
             record_elements = os.environ.get("VOICENAV_AX_RECORD", "1") != "0"

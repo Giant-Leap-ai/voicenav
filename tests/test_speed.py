@@ -167,3 +167,17 @@ def test_runner_records_step_timings_in_the_outcome_and_run_log(tmp_path):
     assert "timing" in events
     rec = log.records()[0]["timings"]
     assert len(rec) == 2 and set(rec[0]) == {"model_ms", "exec_ms", "settle_ms", "shot_ms", "actions"}
+
+
+def test_demo_table_and_claude_usage_cost():
+    from voicenav.demo import Result, table
+    from voicenav.providers.claude import Usage
+
+    rs = [Result("screens", "g1", 1, 9.0, "done", "claude", 5, 0.05),
+          Result("fast", "g1", 1, 3.0, "done", "claude", 3, 0.02),
+          Result("jev", "g1", 1, 0.4, "failed", "jev", 0, 0.0, 1, 0.00002)]
+    t = table(rs, ["screens", "ax", "fast", "jev"], ["g1"])
+    assert "9.0s 5c" in t and "3.0s 3c" in t and "0.4s 0c!" in t and " ax" not in t.splitlines()[0]
+    u = Usage()
+    u.add("claude-opus-5-5", {"input_tokens": 1000, "output_tokens": 100, "cache_read_input_tokens": 10_000})
+    assert u.calls == 1 and abs(u.cost - (1000 * 4 + 100 * 20 + 10_000 * 0.2) / 1e6) < 1e-12

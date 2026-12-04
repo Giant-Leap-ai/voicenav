@@ -67,6 +67,15 @@ mic ──► local Whisper ──► wake word / stop / reply parsing ──►
   reduction plus LANCZOS and saved as fast PNG: about 190 ms of processing per 5K screenshot
   becomes about 35 ms. `voicenav speed` measures old against new on your Mac, and `-v` prints
   per-step time for the model, the actions, the settling and the screenshots.
+- **Demo**: `voicenav demo` runs four fixed Calculator goals under each stage of the project,
+  all from this checkout: `screens` (Claude with screenshots only, fixed waits, old
+  screenshots, like v0.4), `ax` (plus the accessibility helper, v0.5), `fast` (event settling
+  and window crops, v0.7), `jev` (phrases, then Jev, then Claude) and `routine` (shortcuts
+  saved from the fast stage's own runs). It prints median seconds from send to done, Claude
+  calls and cost per goal and stage. `--stages fast routine` picks stages, `--repeat 3` runs
+  each goal three times, `--csv demo.csv` writes one row per run with the time split into
+  model, actions, settling and screenshots. It uses a temporary folder for its logs and
+  routines, so your own are untouched. Jev is skipped without a key.
 - **Stop** a running goal at any time by saying "stop" or "cancel"; the runner checks between actions.
 
 ## Setup (macOS)
@@ -103,6 +112,7 @@ whether the first two are on.
 |---|---|
 | `.venv/bin/voicenav check` | permissions, display scaling, screen capture, credentials |
 | `.venv/bin/voicenav speed` | screenshot and post-action wait timings, old vs new (no model calls) |
+| `.venv/bin/voicenav demo --csv demo.csv` | the same Calculator goals under every stage of the project, side by side |
 | `.venv/bin/voicenav goal --dry-run open the notes app` | sees the screen, clicks and types nothing |
 | `.venv/bin/voicenav goal open the notes app` | does it |
 | `.venv/bin/voicenav listen` | microphone: "computer, open notes, send"; "stop" halts |

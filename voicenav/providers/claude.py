@@ -20,6 +20,41 @@ DEFAULT_MODEL = "claude-opus-5-5"
 DEFAULT_EFFORT = "high"
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 MAX_PAUSE_CONTINUES = 3
+# $ per million tokens: input, output, cache read, cache write (5-minute). For the demo's cost
+# column and `-v` output only; check current prices before quoting them.
+PRICES: dict[str, tuple[float, float, float, float]] = {
+    "claude-opus-5-5": (4.0, 20.0, 0.20, 5.0),
+    "claude-sonnet-5-5": (2.0, 10.0, 0.10, 2.5),
+    "claude-haiku-5-5": (0.10, 0.50, 0.01, 0.125),
+}
+
+
+class Usage:
+    """Running totals across every session of one provider."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.input_tokens = 0
+        self.output_tokens = 0
+        self.cache_read = 0
+        self.cache_write = 0
+        self.cost = 0.0
+
+    def add(self, model: str, usage: Any) -> None:
+        if usage is None:
+            return
+        i = int(_field(usage, "input_tokens", 0) or 0)
+        o = int(_field(usage, "output_tokens", 0) or 0)
+        cr = int(_field(usage, "cache_read_input_tokens", 0) or 0)
+        cw = int(_field(usage, "cache_creation_input_tokens", 0) or 0)
+        self.calls += 1
+        self.input_tokens += i
+        self.output_tokens += o
+        self.cache_read += cr
+        self.cache_write += cw
+        p = next((v for k, v in PRICES.items() if model.startswith(k)), None)
+        if p is not None:
+            self.cost += (i * p[0] + o * p[1] + cr * p[2] + cw * p[3]) / 1_000_000
 
 OPEN_APP_TOOL: dict[str, Any] = {
     "name": "open_app",
@@ -170,8 +205,10 @@ class ClaudeGoalSession(GoalSession):
         effort: str,
         max_tokens: int,
         use_fallbacks: bool,
+        usage: "Usage | None" = None,
     ) -> None:
         self._client = client
+        self._usage = usage if usage is not None else Usage()
         self._screen = screen
         self._capture = capture
         self._model = model
@@ -305,6 +342,7 @@ class ClaudeGoalSession(GoalSession):
     def _call(self) -> Turn:
         for _ in range(MAX_PAUSE_CONTINUES + 1):
             response = self._send()
+            self._usage.add(str(_field(response, "model", self._model) or self._model), _field(response, "usage"))
             content = list(_field(response, "content", []) or [])
             # Append unchanged: thinking blocks are only valid if replayed as-is.
             self.messages.append({"role": "assistant", "content": content})
@@ -381,6 +419,7 @@ class ClaudeProvider(GoalProvider):
         if use_fallbacks is None:
             use_fallbacks = os.environ.get("VOICENAV_FALLBACKS", "1") != "0"
         self.use_fallbacks = use_fallbacks
+        self.usage = Usage()
 
     def new_session(self, screen: ScreenInfo, capture: CaptureFn) -> GoalSession:
         return ClaudeGoalSession(
@@ -391,4 +430,5 @@ class ClaudeProvider(GoalProvider):
             effort=self.effort,
             max_tokens=self.max_tokens,
             use_fallbacks=self.use_fallbacks,
+            usage=self.usage,
         )

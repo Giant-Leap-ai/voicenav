@@ -539,6 +539,8 @@ class JevProvider(GoalProvider):
         self.store = store or RoutineStore()
         self.decisions = decisions or DecisionLog()
         self.run_id = ""
+        self.calls = 0
+        self.spent = 0.0  # USD, as reported by the API
         # Hosted Jev sends the request and the control list off this machine.
         self.is_cloud = not self.config.url.startswith(("http://localhost", "http://127.0.0.1"))
 
@@ -567,6 +569,8 @@ class JevProvider(GoalProvider):
             try:
                 resp, ms = self.client.decide(state, build_questions(options))
                 decision = interpret(resp, self.config)
+                self.calls += 1
+                self.spent += float(decision.cost or 0.0)
                 decision.latency_ms = round(ms, 1)
                 if decision.choice is not None and decision.choice not in by_key:
                     decision.error = f"unknown option {decision.choice!r}"

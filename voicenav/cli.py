@@ -316,6 +316,12 @@ def cmd_speed(args: argparse.Namespace) -> int:
     return run_speed(rounds=args.rounds)
 
 
+def cmd_demo(args: argparse.Namespace) -> int:
+    from .demo import run_demo
+
+    return run_demo(args.stages or None, repeat=args.repeat, csv_path=args.csv)
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     from .executor import PyAutoGUIExecutor
 
@@ -402,6 +408,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     p = sub.add_parser("speed", help="time screenshots and post-action waits, old vs new (no model calls)")
     p.add_argument("--rounds", type=int, default=3)
     p.set_defaults(func=cmd_speed)
+
+    from .demo import STAGES
+
+    p = sub.add_parser("demo", help="run the same Calculator goals under each stage and compare times")
+    p.add_argument("--stages", nargs="+", choices=STAGES, help=f"default: all ({' '.join(STAGES)})")
+    p.add_argument("--repeat", type=int, default=1, help="runs per goal and stage; the table shows the median")
+    p.add_argument("--csv", help="also write every run to this CSV file")
+    p.set_defaults(func=cmd_demo)
 
     p = sub.add_parser("check", help="check screen capture and credentials")
     p.set_defaults(func=cmd_check)
