@@ -1,4 +1,4 @@
-"""Command line entry point: ``voicenav goal|listen|routines|ui|check``."""
+"""Command line entry point: ``voicenav goal|listen|routines|ui|jev|check``."""
 
 from __future__ import annotations
 
@@ -15,14 +15,23 @@ from .learning import RoutineProvider, RoutineStore, RunLog
 from .providers import GoalProvider, make_provider
 
 
-def build_chain(primary: str, *, routines: bool, local: str | None) -> list[GoalProvider]:
-    """Cheapest first: saved routines, then the optional local model, then ``primary``."""
+def build_chain(primary: str, *, routines: bool, local: str | None, jev: bool | None = None) -> list[GoalProvider]:
+    """Cheapest first: saved routines, fixed phrases, Jev (opt-in), the optional local model,
+    then ``primary``."""
     from .intents import IntentProvider
+    from .jev import JevConfig, JevProvider
 
     chain: list[GoalProvider] = []
     if routines:
         chain.append(RoutineProvider())
     chain.append(IntentProvider())
+    jev_config = JevConfig.from_env(enabled=jev)
+    if jev_config.enabled:
+        problem = jev_config.problem()
+        if problem:
+            print(f"Jev fast path {problem}; continuing without it.", file=sys.stderr)
+        else:
+            chain.append(JevProvider(jev_config))
     if local and local != primary:
         chain.append(make_provider(local))
     chain.append(make_provider(primary))
@@ -104,6 +113,8 @@ def _add_backend_args(p: argparse.ArgumentParser) -> None:
         help="try this local model before the main backend",
     )
     p.add_argument("--no-routines", action="store_true", help="skip saved routines")
+    p.add_argument("--jev", action=argparse.BooleanOptionalAction, default=None,
+                   help="try the Jev fast decider before Claude (default: VOICENAV_JEV)")
     p.add_argument("--dry-run", action="store_true", help="take screenshots but do not click or type")
     p.add_argument("--max-steps", type=int, default=40)
     p.add_argument("-v", "--verbose", action="store_true")
@@ -111,7 +122,7 @@ def _add_backend_args(p: argparse.ArgumentParser) -> None:
 
 def cmd_goal(args: argparse.Namespace) -> int:
     runner = GoalRunner(
-        build_chain(args.provider, routines=not args.no_routines, local=args.local),
+        build_chain(args.provider, routines=not args.no_routines, local=args.local, jev=args.jev),
         _make_executor(args.dry_run),
         max_steps=args.max_steps,
         on_event=_event_printer(args.verbose),
@@ -147,7 +158,7 @@ def cmd_listen(args: argparse.Namespace) -> int:
     listener = Listener(source)
     store = RoutineStore()
     runner = GoalRunner(
-        build_chain(args.provider, routines=not args.no_routines, local=args.local),
+        build_chain(args.provider, routines=not args.no_routines, local=args.local, jev=args.jev),
         _make_executor(args.dry_run),
         max_steps=args.max_steps,
         on_event=_event_printer(args.verbose),
@@ -257,6 +268,40 @@ def cmd_ui(args: argparse.Namespace) -> int:
     return 0 if res.ok else 1
 
 
+def cmd_jev(args: argparse.Namespace) -> int:
+    from .jev import DecisionLog, JevConfig, labelled_examples, summarize
+
+    if args.action == "status":
+        cfg = JevConfig.from_env()
+        print(f"Jev fast path: {cfg.problem() or 'on'}")
+        print(f"backend {cfg.backend} ({cfg.url}), model {cfg.model}, key from {cfg.key_env}")
+        print(f"thresholds: confidence {cfg.threshold}, single step {cfg.step_threshold}; timeout {cfg.timeout}s")
+        print(f"decisions logged: {len(DecisionLog().records())}")
+        return 0
+    if args.action == "bench":
+        from .jev_bench import run_bench
+
+        return run_bench(jev=not args.no_jev, claude=not args.no_claude,
+                         claude_model=args.claude_model, claude_effort=args.claude_effort)
+    decisions = DecisionLog().records()
+    examples = labelled_examples(decisions, RunLog().records())
+    if args.action == "export":
+        import json
+
+        out = open(args.out, "w", encoding="utf-8") if args.out else sys.stdout
+        try:
+            for e in examples:
+                out.write(json.dumps(e, ensure_ascii=False) + "\n")
+        finally:
+            if args.out:
+                out.close()
+        if args.out:
+            print(f"Wrote {len(examples)} labelled examples to {args.out}.", file=sys.stderr)
+        return 0
+    print(summarize(examples, decisions))
+    return 0
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     from .executor import PyAutoGUIExecutor
 
@@ -276,6 +321,9 @@ def cmd_check(args: argparse.Namespace) -> int:
     print(f"screenshot ok: {len(png):,} bytes")
     has_key = bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
     print(f"Anthropic credentials in env: {'yes' if has_key else 'no (ant auth login also works)'}")
+    from .jev import JevConfig
+
+    print(f"Jev fast path: {JevConfig.from_env().problem() or 'on'}")
     print(f"routines saved: {len(RoutineStore().all())}; runs logged: {len(RunLog().records())}")
     return 0
 
@@ -327,6 +375,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--max", type=int, default=200, help="tree: most elements to list")
     p.add_argument("--delay", type=float, default=0, help="wait this many seconds first, to switch apps")
     p.set_defaults(func=cmd_ui)
+
+    p = sub.add_parser("jev", help="Jev fast path: status, stats, export (labelled examples), bench")
+    p.add_argument("action", choices=["status", "stats", "export", "bench"])
+    p.add_argument("--out", help="export: write JSONL here instead of stdout")
+    p.add_argument("--no-jev", action="store_true", help="bench: Claude only")
+    p.add_argument("--no-claude", action="store_true", help="bench: Jev only")
+    p.add_argument("--claude-model", default=None, help="bench: default VOICENAV_MODEL or claude-opus-5-5")
+    p.add_argument("--claude-effort", default="low", help="bench: effort for the Claude decision (default low)")
+    p.set_defaults(func=cmd_jev)
 
     p = sub.add_parser("check", help="check screen capture and credentials")
     p.set_defaults(func=cmd_check)

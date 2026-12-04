@@ -9,12 +9,13 @@ changed the screen.
 from __future__ import annotations
 
 import logging
+import uuid
 from dataclasses import dataclass, field, replace
 from typing import Callable, Sequence
 
 from .actions import Action, ActionResult
 from .executor import Executor
-from .learning import Candidate, RunLog, normalize_utterance
+from .learning import OBSERVE_ONLY, Candidate, RunLog, normalize_utterance
 from .providers.base import GoalProvider, GoalSession, ProviderError, Turn
 
 log = logging.getLogger(__name__)
@@ -27,7 +28,7 @@ GuardFn = Callable[[Action], "str | None"]
 
 @dataclass
 class GoalOutcome:
-    status: str  # "done" | "needs_input" | "failed" | "stopped" | "step_limit"
+    status: str  # "done" | "needs_input" | "failed" | "stopped" | "step_limit" | "declined"
     message: str
     provider: str = ""
     steps: int = 0
@@ -66,6 +67,9 @@ class GoalRunner:
         self._guard = guard
         self._log = run_log
         self._promote_after = promote_after
+        # One id per spoken request, written to the run log and handed to providers that
+        # keep their own records (Jev's decision log), so the two can be joined later.
+        self.run_id = ""
         # The session that asked the user a question, kept for reply().
         self._open: tuple[GoalSession, GoalProvider, str, list[Action], int] | None = None
 
@@ -73,10 +77,14 @@ class GoalRunner:
 
     def run(self, goal: str) -> GoalOutcome:
         self._open = None
+        self.run_id = uuid.uuid4().hex[:16]
         handoff_note = ""
         last: GoalOutcome | None = None
         errors: list[str] = []
         for provider in self.providers:
+            bind = getattr(provider, "bind_run", None)
+            if callable(bind):
+                bind(self.run_id)
             session = provider.new_session(self.executor.screen, self.executor.screenshot)
             goal_text = goal + handoff_note
             try:
@@ -90,6 +98,8 @@ class GoalRunner:
                 continue  # declined: e.g. no saved routine for this request
             self._emit("backend", provider.name)
             outcome = self._drive(session, provider, goal, turn, [], 0)
+            if outcome.status == "declined":
+                continue  # looked at the screen, then passed: nothing changed, no handoff note
             last = outcome
             if outcome.status != "failed":
                 return outcome
@@ -137,6 +147,10 @@ class GoalRunner:
             if turn.message and turn.actions:
                 self._emit("note", turn.message)
             if turn.done or not turn.actions:
+                if turn.failed and not turn.message and all(a.name in OBSERVE_ONLY for a in ran):
+                    # A backend that only observed (e.g. read the accessibility tree) and then
+                    # passed is a decline, not a failure: nothing to log, nothing to hand over.
+                    return GoalOutcome("declined", "", provider.name, steps, ran)
                 if turn.failed:
                     return self._finish(provider, goal, "failed", turn.message or "Something went wrong.", steps, ran)
                 if is_question(turn.message):
@@ -176,7 +190,8 @@ class GoalRunner:
         if self._log is not None:
             try:
                 self._log.append(
-                    utterance=goal, provider=provider.name, status=status, actions=ran, message=message
+                    utterance=goal, provider=provider.name, status=status, actions=ran, message=message,
+                    run_id=self.run_id,
                 )
                 if status == "done" and provider.is_cloud:
                     outcome.promotion = self._log.candidate_for(

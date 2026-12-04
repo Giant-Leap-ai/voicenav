@@ -35,6 +35,16 @@ mic ──► local Whisper ──► wake word / stop / reply parsing ──►
   apps that replaces most screenshot-and-click steps: no image round trip, no missed clicks.
   Screenshots stay for web content and anything the tree doesn't show. "Click Save" and
   "press the OK button" go straight to the helper with no model call.
+- **Jev fast path** (opt-in, `--jev` or `VOICENAV_JEV=1`): between the fixed phrases and Claude,
+  [Jev](https://openrouter.ai/docs/guides/features/decisions) (TypeSafe AI's decision model)
+  reads the front window's controls from the accessibility helper, plus your saved shortcuts,
+  and picks the one option that does the whole request, with a calibrated confidence, in about a
+  tenth of a second. It runs the pick only when it is confident (`VOICENAV_JEV_THRESHOLD`) and
+  sure the request is a single step (`VOICENAV_JEV_STEP_THRESHOLD`); otherwise the request goes
+  to Claude untouched. Controls labelled with words like send, delete, buy or quit are never
+  offered to Jev, so those still get Claude's confirmation question. Each decision is logged to
+  `~/.voicenav/jev_decisions.jsonl` under the same run id as the run log, so when Jev passes and
+  Claude finishes the job, `voicenav jev export` turns what Claude did into a labelled example.
 - **Clarifying questions**: when a request is ambiguous, or before anything that can't be
   undone (sending, buying, deleting, submitting), the backend asks one spoken question
   and waits. Your next utterance is the answer; "cancel" drops it.
@@ -94,6 +104,23 @@ whether the first two are on.
 | `.venv/bin/voicenav ui tree --delay 3` | switch to an app; prints its controls as Claude sees them |
 | `.venv/bin/voicenav ui menu --app Notes File` | lists the File menu; add `"New Note"` to choose it |
 | `.venv/bin/voicenav ui press --app Notes "New Note"` | presses a control by its label |
+| `.venv/bin/voicenav listen --jev` | adds the Jev fast path (needs a Jev key, below) |
+| `.venv/bin/voicenav jev status` | which Jev backend, model and thresholds are in use |
+| `.venv/bin/voicenav jev bench` | Jev against Claude on 32 built-in requests: accuracy, latency, cost |
+| `.venv/bin/voicenav jev stats` | your logged Jev decisions: verdicts, latency, agreement with Claude |
+| `.venv/bin/voicenav jev export --out jev.jsonl` | logged decisions labelled by what finished the job |
+
+### Jev key
+
+The code reads the key from `TYPESAFE_API_KEY` (TypeSafe's own API,
+`https://api.typesafe.ai/v1/systemone`). `OPENROUTER_API_KEY` or `AIMLAPI_API_KEY` work too and
+switch to that gateway automatically; `VOICENAV_JEV_BACKEND` forces one. Load it from 1Password
+for the current Terminal window, never paste it anywhere:
+
+```bash
+op item list | grep -i jev
+export TYPESAFE_API_KEY="$(op read 'op://<vault>/<item>/credential')"
+```
 
 "Open X", "launch X" and "switch to X" skip the model entirely and run `open -a X`. Otherwise apps open through `open_app` (`open -a <name>`), not Spotlight, so it doesn't matter what
 cmd+space is bound to. Key combos are posted through Quartz with explicit modifier flags,
@@ -122,6 +149,13 @@ because pyautogui's own combos don't reach system shortcuts on macOS.
 | `VOICENAV_AX` | `1` | `0` turns the accessibility helper off (screenshots only) |
 | `VOICENAV_AX_HELPER` | `axhelper/.build/release/voicenav-ax` | path to the helper binary |
 | `VOICENAV_AX_RECORD` | `1` | `0` stops tying clicks to elements (no click routines) |
+| `VOICENAV_JEV` | `0` | `1` adds the Jev fast path before Claude |
+| `VOICENAV_JEV_BACKEND` | whichever key is set | `typesafe`, `openrouter` or `aimlapi` |
+| `VOICENAV_JEV_MODEL` | `jev-latest` (TypeSafe), `typesafe/jev-1.14` (OpenRouter) | |
+| `VOICENAV_JEV_THRESHOLD` | `0.85` | confidence needed to run Jev's pick |
+| `VOICENAV_JEV_STEP_THRESHOLD` | `0.8` | probability that one press does the whole request |
+| `VOICENAV_JEV_TIMEOUT` | `4` | seconds before Jev is skipped for that request |
+| `VOICENAV_JEV_URL`, `VOICENAV_JEV_API_KEY` | | any other endpoint with the same decisions API |
 
 ## Tests
 
@@ -134,8 +168,10 @@ VOICENAV_LIVE=1 .venv/bin/python -m pytest -m live           # one real goal aga
 ## Not built yet
 
 - Training a local model on the run log (the log is the dataset; see `voicenav/learning.py`).
-- Fuzzy matching of requests to routines; today a routine matches only the same words
-  after filler ("computer", "please", "for me") is stripped.
+- Fuzzy matching of requests to routines without Jev; with `--jev`, Jev can pick a saved
+  shortcut for a differently worded request.
+- A local JEV-9B served on the Mac, tuned on `voicenav jev export` output.
+- Jev choosing menu commands and filling text fields (it only presses one control today).
 - Clicks the helper can't tie to one labelled element (web content, unlabelled icons,
   several identical buttons) still block a routine from being saved.
 - Chrome-based browsers expose web content only partly; Electron apps are asked to turn

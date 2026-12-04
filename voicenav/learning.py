@@ -110,6 +110,7 @@ class RunLog:
         status: str,
         actions: list[Action],
         message: str,
+        run_id: str = "",
     ) -> None:
         if not self.enabled:
             return
@@ -123,6 +124,8 @@ class RunLog:
             "actions": [_action_record(a) for a in actions],
             "message": message,
         }
+        if run_id:
+            record["run_id"] = run_id
         with self.path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
 

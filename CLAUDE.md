@@ -17,4 +17,9 @@ mouse or keyboard. Read README.md for the architecture.
 - `axhelper/` is a Swift package (`voicenav-ax`) that exposes the macOS accessibility tree over
   JSON lines; `voicenav/ax.py` is its client. Swift can't be built on Linux, so Python tests use
   `tests/fake_axhelper.py`. Ask Lucas before adding anything that needs code signing.
+- `voicenav/jev.py` is the opt-in Jev tier (TypeSafe decision model) between intents and
+  Claude. It may only run one press or one saved routine, never a control whose label matches
+  `RISKY` (send, delete, buy...); widen that only with Lucas's say-so. A pass after only reading
+  the tree must stay a decline (runner status "declined"), so Claude gets no handoff note.
+  Decisions and runs share `run_id`; keep that join intact.
 - The run log stores typed text in plain JSONL under `~/.voicenav`; never commit it.
