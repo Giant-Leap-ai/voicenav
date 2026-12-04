@@ -4,7 +4,7 @@ import pytest
 
 from voicenav.goal_mode import GoalOutcome
 from voicenav.learning import Candidate, RoutineStore, normalize_utterance, replayable
-from voicenav.voice import Listener, VoiceApp, parse_command, yes_or_no
+from voicenav.voice import Listener, VoiceApp, parse_command, split_end_word, yes_or_no
 
 
 @pytest.mark.parametrize(
@@ -92,6 +92,9 @@ class FakeSpeaker:
     def say(self, text):
         self.said.append(text)
 
+    def chime(self):
+        self.said.append("<chime>")
+
 
 def test_voice_app_clarifies_then_offers_and_saves_shortcut(home):
     cand = Candidate("open notes", "open notes", [{"name": "key", "input": {"text": "cmd+space"}}], 3)
@@ -155,3 +158,90 @@ def test_ignored_speech_is_explained(home):
     app = VoiceApp(FakeRunner([]), None, FakeSpeaker(), log=notes.append)
     app.handle("open safari")
     assert notes and "computer" in notes[0]
+
+
+@pytest.mark.parametrize(
+    "said,text,ended",
+    [
+        ("open notes send", "open notes", True),
+        ("Open notes. Send.", "Open notes", True),
+        ("Send.", "", True),
+        ("sent", "", True),
+        ("send the report to Ana send", "send the report to Ana", True),
+        ("send the report to Ana", "send the report to Ana", False),
+        ("open notes and", "open notes and", False),
+        ("resend", "resend", False),
+    ],
+)
+def test_split_end_word(said, text, ended):
+    assert split_end_word(said, "send") == (text, ended)
+
+
+def test_request_keeps_going_across_pauses_until_send(home):
+    runner = FakeRunner([GoalOutcome("done", "Done.")])
+    notes = []
+    app = VoiceApp(runner, None, FakeSpeaker(), end_word="send", log=notes.append)
+    app.handle("Computer, open notes")
+    app.handle("and start a new note")
+    assert runner.goals == [] and app.drafting
+    app.handle("called groceries. Send.")
+    assert runner.goals == ["open notes and start a new note called groceries"]
+    assert not app.drafting
+
+
+def test_bare_wake_then_request_then_send(home):
+    runner = FakeRunner([GoalOutcome("done", "Done.")])
+    speaker = FakeSpeaker()
+    app = VoiceApp(runner, None, speaker, end_word="send", log=lambda s: None)
+    app.handle("computer")
+    assert "Yes?" not in speaker.said and "<chime>" in speaker.said
+    app.handle("open safari")
+    app.handle("send")
+    assert runner.goals == ["open safari"]
+
+
+def test_cancel_discards_a_request_in_progress(home):
+    runner = FakeRunner([GoalOutcome("done", "Done.")])
+    speaker = FakeSpeaker()
+    app = VoiceApp(runner, None, speaker, end_word="send", log=lambda s: None)
+    app.handle("computer delete all my files")
+    app.handle("Cancel.")
+    assert not app.drafting and runner.goals == []
+    app.handle("computer open notes send")
+    assert runner.goals == ["open notes"]
+
+
+def test_unfinished_request_is_dropped_after_timeout(home):
+    import queue
+
+    runner = FakeRunner([])
+    speaker = FakeSpeaker()
+
+    class SlowListener:
+        def __init__(self):
+            self.items = ["computer open notes"]
+
+        def next(self, timeout=None):
+            if self.items:
+                return self.items.pop(0)
+            if timeout is not None and not self.dropped:
+                self.dropped = True
+                raise queue.Empty
+            return None
+
+        dropped = False
+
+    app = VoiceApp(runner, SlowListener(), speaker, end_word="send", draft_timeout=0.01, log=lambda s: None)
+    app.run()
+    assert runner.goals == []
+    assert any("dropped that request" in s for s in speaker.said)
+
+
+def test_answer_to_a_question_also_ends_with_send(home):
+    runner = FakeRunner([GoalOutcome("needs_input", "Which notebook?"), GoalOutcome("done", "Done.")])
+    app = VoiceApp(runner, None, FakeSpeaker(), end_word="send", log=lambda s: None)
+    app.handle("computer new note send")
+    app.handle("the work one")
+    assert runner.replies == []
+    app.handle("send")
+    assert runner.replies == ["the work one"]

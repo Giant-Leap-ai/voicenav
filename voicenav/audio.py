@@ -207,8 +207,8 @@ def whisper_source(
             if quiet >= silence_seconds or length >= max_seconds:
                 audio = _resample(np.concatenate(speech), rate)
                 speech, quiet = [], 0.0
-                if length - silence_seconds < 0.25:
-                    continue  # a click or cough
+                if length - silence_seconds < 0.15:
+                    continue  # a click; a lone "send" is ~0.3s, so keep that
                 clear_meter()
                 out("  … transcribing")
                 segments, _ = model.transcribe(audio, language="en", vad_filter=True)

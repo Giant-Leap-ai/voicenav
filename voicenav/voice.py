@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import dataclass
 from typing import Callable, Iterable, Iterator
 
@@ -64,6 +65,26 @@ def _strip_wake(utterance: str, wake: str) -> str:
     return re.sub(rf"^\W*(?:hey |ok |okay )?{re.escape(wake)}\b[\s,.:!-]*", "", utterance.strip(), flags=re.I).strip()
 
 
+# Words Whisper commonly writes for a spoken end word.
+_END_ALIASES = {"send": ("send", "sent")}
+
+
+def split_end_word(text: str, end_word: str) -> tuple[str, bool]:
+    """Strip a trailing end word ("... send") from a transcript.
+
+    Returns the text without it, and whether it was there. Only the final word counts, so
+    "send the report to Ana send" becomes "send the report to Ana".
+    """
+    end = end_word.lower().strip()
+    if not end:
+        return text.strip(), False
+    words = "|".join(re.escape(w) for w in _END_ALIASES.get(end, (end,)))
+    m = re.search(rf"[\s,.;:!?-]*\b(?:{words})\W*$", text, flags=re.I)
+    if not m:
+        return text.strip(), False
+    return text[: m.start()].strip(), True
+
+
 def yes_or_no(utterance: str) -> bool | None:
     c = _clean(utterance)
     if c in YES or c.startswith("yes "):
@@ -93,6 +114,14 @@ class Speaker:
                     "Add-Type -AssemblyName System.Speech; "
                     "(New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak($args[0])",
                 ]
+
+    def chime(self) -> None:
+        """A short sound meaning "I'm listening", so no spoken word lands in the request."""
+        if self._cmd and sys.platform == "darwin" and shutil.which("afplay"):
+            try:
+                subprocess.Popen(["afplay", "/System/Library/Sounds/Tink.aiff"])
+            except OSError:
+                pass
 
     def say(self, text: str) -> None:
         if not text:
@@ -142,10 +171,11 @@ class Listener:
         finally:
             self._q.put(None)
 
-    def next(self) -> str | None:
+    def next(self, timeout: float | None = None) -> str | None:
+        """The next transcript; None when the source ended. Raises queue.Empty on timeout."""
         if self._held:
             return self._held.pop(0)
-        return self._q.get()
+        return self._q.get(timeout=timeout)
 
     def stop_requested(self, wake: str) -> bool:
         """Non-blocking: True if the user said a stop phrase. Other speech is held."""
@@ -174,9 +204,17 @@ class VoiceApp:
         *,
         wake: str = "computer",
         routines: RoutineStore | None = None,
+        end_word: str = "",
+        draft_timeout: float = 60.0,
         log: Callable[[str], None] = lambda s: print(s, file=sys.stderr, flush=True),
     ) -> None:
         self._note = log
+        self.end_word = end_word.strip()
+        self.draft_timeout = draft_timeout
+        # While the user is still speaking a request: the pieces heard so far, and whether
+        # it is a new goal or the answer to a question.
+        self._draft: list[str] | None = None
+        self._draft_kind = "goal"
         self.runner = runner
         self.listener = listener
         self.speaker = speaker
@@ -185,17 +223,35 @@ class VoiceApp:
         self._offer: Candidate | None = None
 
     def run(self) -> None:
-        hint = f"Say '{self.wake}' and then what you want done." if self.wake else "Say what you want done."
+        hint = f"Say '{self.wake}' and then what you want done" if self.wake else "Say what you want done"
+        hint += f", then '{self.end_word}'." if self.end_word else "."
         self.speaker.say(f"Voice navigation is ready. {hint}")
         while True:
-            utterance = self.listener.next()
+            try:
+                utterance = self.listener.next(timeout=self.draft_timeout if self.drafting else None)
+            except queue.Empty:
+                self.draft_timed_out()
+                continue
             if utterance is None:
                 return
             if not self.handle(utterance):
                 return
 
+    @property
+    def drafting(self) -> bool:
+        return self._draft is not None
+
+    def draft_timed_out(self) -> None:
+        text = " ".join(self._draft or []).strip()
+        self._draft = None
+        if text:
+            self._note(f"   (dropped after {self.draft_timeout:.0f}s without '{self.end_word}': {text})")
+        self.speaker.say(f"I didn't hear {self.end_word}, so I dropped that request.")
+
     def handle(self, utterance: str) -> bool:
         """Process one utterance. Returns False when the user asked to quit."""
+        if self._draft is not None:
+            return self._continue_draft(utterance)
         if self._offer is not None:
             answer = yes_or_no(utterance)
             if answer is not None:
@@ -213,18 +269,70 @@ class VoiceApp:
             self.speaker.say("Okay, cancelled.")
             return True
         if cmd.kind == "wake":
-            self.speaker.say("Yes?")
+            if self.end_word:
+                self._start_draft("reply" if self.runner.awaiting_reply else "goal", "")
+            else:
+                self.speaker.say("Yes?")
             return True
         if cmd.kind == "ignore":
             if utterance.strip():
                 self._note(f'   (ignored: it didn\'t start with "{self.wake}")')
             return True
-        if cmd.kind == "goal":
-            self.speaker.say("On it.")
-            self._report(self.runner.run(cmd.text))
-        elif cmd.kind == "reply":
-            self._report(self.runner.reply(cmd.text))
+        if self.end_word and cmd.kind in ("goal", "reply"):
+            self._start_draft(cmd.kind, cmd.text)
+            return True
+        self._submit(cmd.kind, cmd.text)
         return True
+
+    # -- requests that end with the end word ------------------------------------------
+
+    def _start_draft(self, kind: str, text: str) -> None:
+        self._draft, self._draft_kind = [], kind
+        self.speaker.chime()
+        self._note(f"   (listening until you say '{self.end_word}'; 'cancel' drops it)")
+        self._absorb(text)
+
+    def _continue_draft(self, utterance: str) -> bool:
+        body = _clean(utterance)
+        if self.wake:
+            body = re.sub(rf"^(?:hey |ok |okay )?{re.escape(self.wake.lower())}\b\s*", "", body)
+            utterance = _strip_wake(utterance, self.wake.lower())
+        if body in STOP_PHRASES:
+            self._draft = None
+            self.speaker.say("Okay, dropped that.")
+            return True
+        if body in QUIT_PHRASES:
+            self._draft = None
+            self.speaker.say("Goodbye.")
+            return False
+        self._absorb(utterance)
+        return True
+
+    def _absorb(self, text: str) -> None:
+        assert self._draft is not None
+        text, ended = split_end_word(text, self.end_word)
+        if text:
+            self._draft.append(text)
+        if not ended:
+            if self._draft:
+                self._note(f"   📝 so far: {' '.join(self._draft)}")
+            return
+        request, kind = " ".join(self._draft).strip(), self._draft_kind
+        self._draft = None
+        if not request:
+            self.speaker.say("I didn't catch a request.")
+            return
+        self._note(f"   ✉️  request: {request}")
+        if kind == "reply" and not self.runner.awaiting_reply:
+            kind = "goal"
+        self._submit(kind, request)
+
+    def _submit(self, kind: str, text: str) -> None:
+        if kind == "goal":
+            self.speaker.say("On it.")
+            self._report(self.runner.run(text))
+        elif kind == "reply":
+            self._report(self.runner.reply(text))
 
     def _report(self, outcome: GoalOutcome) -> None:
         self.speaker.say(outcome.message)

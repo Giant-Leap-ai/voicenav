@@ -138,7 +138,8 @@ def cmd_listen(args: argparse.Namespace) -> int:
         should_stop=lambda: listener.stop_requested(args.wake),
         run_log=RunLog(),
     )
-    VoiceApp(runner, listener, Speaker(enabled=not args.mute), wake=args.wake, routines=store).run()
+    VoiceApp(runner, listener, Speaker(enabled=not args.mute), wake=args.wake, routines=store,
+             end_word=args.send_word, draft_timeout=args.send_timeout).run()
     return 0
 
 
@@ -247,6 +248,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--input", choices=["mic", "stdin"], default="mic")
     p.add_argument("--wake", default=os.environ.get("VOICENAV_WAKE", "computer"),
                    help="wake word ('' to treat every utterance as a goal)")
+    p.add_argument("--send-word", default=os.environ.get("VOICENAV_SEND_WORD", "send"),
+                   help="say this to finish a request (default 'send'; '' ends a request at the first pause)")
+    p.add_argument("--send-timeout", type=float, default=float(os.environ.get("VOICENAV_SEND_TIMEOUT", "60")),
+                   help="drop an unfinished request after this many seconds with no speech (default 60)")
     p.add_argument("--whisper-model", default=os.environ.get("VOICENAV_WHISPER_MODEL", "base.en"))
     p.add_argument("--mute", action="store_true", help="print replies instead of speaking them")
     p.add_argument("--mic", default=os.environ.get("VOICENAV_MIC") or None,
