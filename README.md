@@ -118,9 +118,12 @@ switch to that gateway automatically; `VOICENAV_JEV_BACKEND` forces one. Load it
 for the current Terminal window, never paste it anywhere:
 
 ```bash
-op item list | grep -i jev
 export TYPESAFE_API_KEY="$(op read 'op://<vault>/<item>/credential')"
 ```
+
+If `op` says the item has no `credential` field, list its field names (not values) with
+`op item get <item> --vault '<vault>' --format json | jq -r '.fields[].label'` and use
+the right one in place of `credential`.
 
 "Open X", "launch X" and "switch to X" skip the model entirely and run `open -a X`. Otherwise apps open through `open_app` (`open -a <name>`), not Spotlight, so it doesn't matter what
 cmd+space is bound to. Key combos are posted through Quartz with explicit modifier flags,
