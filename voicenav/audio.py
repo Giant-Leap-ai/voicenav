@@ -239,3 +239,28 @@ def mic_test(mic: str | int | None, seconds: float = 5.0, out: Callable[[str], N
             sys.stdout.flush()
     print()
     return peak
+
+
+def hear_once(mic: str | int | None, seconds: float = 5.0, model_size: str = "base.en",
+              out: Callable[[str], None] = print) -> str:
+    """Record ``seconds`` from the mic, report levels, and transcribe it: a one-shot check
+    of the whole input path without the wake word or the energy gate."""
+    import numpy as np
+    import sounddevice as sd
+
+    device = resolve_device(mic, list_inputs(sd))
+    rate = device.default_rate or TARGET_RATE
+    out(f"Recording {seconds:.0f}s from [{device.index}] {device.name} @ {int(rate)} Hz. Say something...")
+    audio = sd.rec(int(seconds * rate), samplerate=rate, channels=1, dtype="float32", device=device.index)
+    sd.wait()
+    mono = audio[:, 0]
+    win = max(1, int(rate * 0.03))
+    frames = mono[: len(mono) // win * win].reshape(-1, win)
+    rms = np.sqrt(np.mean(frames**2, axis=1)) if len(frames) else np.zeros(1)
+    out(f"levels: mean RMS {float(np.mean(rms)):.4f}, peak RMS {float(np.max(rms)):.4f}, "
+        f"loudest sample {float(np.max(np.abs(mono))):.4f}; speech gate is 0.015")
+    model, how = load_whisper(model_size)
+    segments, _ = model.transcribe(_resample(mono, rate), language="en")
+    text = " ".join(s.text.strip() for s in segments).strip()
+    out(f"whisper ({how}): {text or '(no words)'}")
+    return text

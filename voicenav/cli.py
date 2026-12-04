@@ -163,6 +163,11 @@ def cmd_mics(args: argparse.Namespace) -> int:
         tag = f"  <- {', '.join(tags)}" if tags else ""
         print(f"[{d.index}] {d.name}  ({d.channels} ch, {int(d.default_rate)} Hz){tag}")
     print("\nPick one with: voicenav listen --mic <index or part of the name>, or export VOICENAV_MIC=...")
+    if args.hear:
+        from .audio import hear_once
+
+        hear_once(args.mic)
+        return 0
     if args.test:
         peak = mic_test(args.mic)
         if peak < 0.0005:
@@ -252,6 +257,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     p = sub.add_parser("mics", help="list microphones, or test one with --test")
     p.add_argument("--test", action="store_true", help="show a live level meter for 5 seconds")
+    p.add_argument("--hear", action="store_true", help="record 5 seconds, print levels and what Whisper heard")
     p.add_argument("--mic", default=os.environ.get("VOICENAV_MIC") or None)
     p.set_defaults(func=cmd_mics)
 
