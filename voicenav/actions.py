@@ -37,7 +37,9 @@ COMPUTER_MEMBERS: frozenset[str] = frozenset(
 # The ui_* actions act on the macOS accessibility tree (see ax.py): by element, not pixel.
 UI_ACTIONS: frozenset[str] = frozenset({"ui_tree", "ui_press", "ui_set_value", "ui_menu"})
 # full_screenshot: the whole screen, when screenshots are cropped to the front window.
-EXTRA_ACTIONS: frozenset[str] = frozenset({"open_app", "full_screenshot"}) | UI_ACTIONS
+# finish: the model ends the goal together with its last batch; the runner handles it and
+# only accepts it when every action in that batch worked.
+EXTRA_ACTIONS: frozenset[str] = frozenset({"open_app", "full_screenshot", "finish"}) | UI_ACTIONS
 ALL_ACTIONS: frozenset[str] = COMPUTER_MEMBERS | EXTRA_ACTIONS
 
 # Members whose result must carry an image.

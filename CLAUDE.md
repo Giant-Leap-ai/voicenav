@@ -26,3 +26,8 @@ mouse or keyboard. Read README.md for the architecture.
   only through `PyAutoGUIExecutor.to_logical`/`to_model` (they use `self.view`). Post-action
   waits go through `settle.py`; don't add fixed sleeps.
 - The run log stores typed text in plain JSONL under `~/.voicenav`; never commit it.
+- With the helper, the runner attaches `executor.observation()` (the front window's controls)
+  to the last result of each batch and Claude gets a fresh list with the goal; `finish` ends a
+  goal with its batch only when every action in it worked. Settle polling calls the helper's
+  `tree` with `register: false` so it never hands out (or flushes) element ids; keep it that
+  way, or the model's ids go stale mid-goal.
