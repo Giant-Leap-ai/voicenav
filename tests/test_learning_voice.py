@@ -148,3 +148,10 @@ def test_match_open_app(said, app):
     from voicenav.intents import match_open_app
 
     assert match_open_app(said) == app
+
+
+def test_ignored_speech_is_explained(home):
+    notes = []
+    app = VoiceApp(FakeRunner([]), None, FakeSpeaker(), log=notes.append)
+    app.handle("open safari")
+    assert notes and "computer" in notes[0]

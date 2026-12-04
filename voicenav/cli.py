@@ -124,7 +124,10 @@ def cmd_goal(args: argparse.Namespace) -> int:
 def cmd_listen(args: argparse.Namespace) -> int:
     from .voice import Listener, Speaker, VoiceApp, stdin_source, whisper_source
 
-    source = stdin_source() if args.input == "stdin" else whisper_source(args.whisper_model)
+    if args.input == "stdin":
+        source = stdin_source()
+    else:
+        source = whisper_source(args.whisper_model, mic=args.mic, threshold=args.mic_threshold)
     listener = Listener(source)
     store = RoutineStore()
     runner = GoalRunner(
@@ -136,6 +139,39 @@ def cmd_listen(args: argparse.Namespace) -> int:
         run_log=RunLog(),
     )
     VoiceApp(runner, listener, Speaker(enabled=not args.mute), wake=args.wake, routines=store).run()
+    return 0
+
+
+def cmd_mics(args: argparse.Namespace) -> int:
+    from .audio import list_inputs, mic_test, resolve_device
+
+    devices = list_inputs()
+    if not devices:
+        print("No microphones found.")
+        return 1
+    try:
+        chosen = resolve_device(args.mic, devices)
+    except ValueError as exc:
+        print(exc)
+        return 1
+    for d in devices:
+        tags = []
+        if d.is_default:
+            tags.append("system default")
+        if d.index == chosen.index:
+            tags.append("voicenav will use this")
+        tag = f"  <- {', '.join(tags)}" if tags else ""
+        print(f"[{d.index}] {d.name}  ({d.channels} ch, {int(d.default_rate)} Hz){tag}")
+    print("\nPick one with: voicenav listen --mic <index or part of the name>, or export VOICENAV_MIC=...")
+    if args.test:
+        peak = mic_test(args.mic)
+        if peak < 0.0005:
+            print("Silent. Wrong device, or the terminal lacks Microphone permission "
+                  "(System Settings > Privacy & Security > Microphone).")
+        elif peak < 0.015:
+            print(f"Quiet (peak {peak:.4f}). Speech needs 0.015 by default; try --mic-threshold {max(peak * 0.6, 0.001):.3f}.")
+        else:
+            print(f"Working (peak {peak:.4f}).")
     return 0
 
 
@@ -208,7 +244,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                    help="wake word ('' to treat every utterance as a goal)")
     p.add_argument("--whisper-model", default=os.environ.get("VOICENAV_WHISPER_MODEL", "base.en"))
     p.add_argument("--mute", action="store_true", help="print replies instead of speaking them")
+    p.add_argument("--mic", default=os.environ.get("VOICENAV_MIC") or None,
+                   help="microphone index or part of its name (see `voicenav mics`); default: system input")
+    p.add_argument("--mic-threshold", type=float, default=float(os.environ.get("VOICENAV_MIC_THRESHOLD", "0.015")),
+                   help="input level that counts as speech (default 0.015)")
     p.set_defaults(func=cmd_listen)
+
+    p = sub.add_parser("mics", help="list microphones, or test one with --test")
+    p.add_argument("--test", action="store_true", help="show a live level meter for 5 seconds")
+    p.add_argument("--mic", default=os.environ.get("VOICENAV_MIC") or None)
+    p.set_defaults(func=cmd_mics)
 
     p = sub.add_parser("routines", help="manage saved routines")
     p.add_argument("action", choices=["list", "candidates", "promote", "remove"])

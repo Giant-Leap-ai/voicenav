@@ -65,6 +65,8 @@ whether the first two are on.
 | `.venv/bin/voicenav goal --dry-run open the notes app` | sees the screen, clicks and types nothing |
 | `.venv/bin/voicenav goal open the notes app` | does it |
 | `.venv/bin/voicenav listen` | microphone: "computer, open notes"; "stop" halts |
+| `.venv/bin/voicenav mics --test` | list microphones and show a 5-second level meter |
+| `.venv/bin/voicenav listen --mic shure` | use a specific microphone (index or part of its name) |
 | `.venv/bin/voicenav listen --input stdin --mute` | type instead of speaking |
 | `.venv/bin/voicenav routines candidates` | what could become a shortcut |
 
@@ -84,6 +86,9 @@ because pyautogui's own combos don't reach system shortcuts on macOS.
 | `VOICENAV_OLLAMA_MODEL` | `qwen2.5vl:7b` | any Ollama vision model |
 | `VOICENAV_WAKE` | `computer` | empty: every utterance is a goal |
 | `VOICENAV_WHISPER_MODEL` | `base.en` | faster-whisper model size |
+| `VOICENAV_WHISPER_DEVICE` | auto | `mps` (Apple GPU, tried first on Apple Silicon) or `cpu` |
+| `VOICENAV_MIC` | system input | microphone index or part of its name |
+| `VOICENAV_MIC_THRESHOLD` | `0.015` | input level that counts as speech |
 | `VOICENAV_MAX_EDGE` | `1280` | long edge of screenshots sent to the model |
 | `VOICENAV_LOG` | `1` | `0` stops the run log (it stores typed text) |
 | `VOICENAV_HOME` | `~/.voicenav` | run log, routines |

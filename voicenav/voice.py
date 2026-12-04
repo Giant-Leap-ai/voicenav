@@ -119,51 +119,11 @@ def stdin_source(prompt: str = "🎙  ") -> Iterator[str]:
             yield line
 
 
-def whisper_source(
-    model_size: str = "base.en",
-    *,
-    sample_rate: int = 16000,
-    threshold: float = 0.015,
-    silence_seconds: float = 0.8,
-    max_seconds: float = 20.0,
-) -> Iterator[str]:
-    """Microphone -> utterances, transcribed locally with faster-whisper.
+def whisper_source(*args, **kwargs) -> Iterator[str]:
+    """Microphone input; see :mod:`voicenav.audio`."""
+    from .audio import whisper_source as _ws
 
-    Segmentation is a simple energy gate; speech audio never leaves the machine. Needs
-    the ``voice`` extra (``pip install -e '.[voice]'``).
-    """
-    import numpy as np
-    import sounddevice as sd
-    from faster_whisper import WhisperModel
-
-    model = WhisperModel(model_size, device="auto", compute_type="int8")
-    block = int(sample_rate * 0.03)
-    frames: "queue.Queue[np.ndarray]" = queue.Queue()
-
-    def on_audio(indata, _frames, _time, _status):  # pragma: no cover - audio thread
-        frames.put(indata[:, 0].copy())
-
-    with sd.InputStream(samplerate=sample_rate, channels=1, dtype="float32", blocksize=block, callback=on_audio):
-        speech: list[np.ndarray] = []
-        quiet = 0.0
-        while True:
-            chunk = frames.get()
-            loud = float(np.sqrt(np.mean(chunk**2))) > threshold
-            if loud or speech:
-                speech.append(chunk)
-            if not speech:
-                continue
-            quiet = 0.0 if loud else quiet + len(chunk) / sample_rate
-            length = sum(len(c) for c in speech) / sample_rate
-            if quiet >= silence_seconds or length >= max_seconds:
-                audio = np.concatenate(speech)
-                speech, quiet = [], 0.0
-                if length - silence_seconds < 0.25:
-                    continue  # a click or cough
-                segments, _ = model.transcribe(audio, language="en", vad_filter=True)
-                text = " ".join(s.text.strip() for s in segments).strip()
-                if text:
-                    yield text
+    return _ws(*args, **kwargs)
 
 
 class Listener:
@@ -214,7 +174,9 @@ class VoiceApp:
         *,
         wake: str = "computer",
         routines: RoutineStore | None = None,
+        log: Callable[[str], None] = lambda s: print(s, file=sys.stderr, flush=True),
     ) -> None:
+        self._note = log
         self.runner = runner
         self.listener = listener
         self.speaker = speaker
@@ -252,6 +214,10 @@ class VoiceApp:
             return True
         if cmd.kind == "wake":
             self.speaker.say("Yes?")
+            return True
+        if cmd.kind == "ignore":
+            if utterance.strip():
+                self._note(f'   (ignored: it didn\'t start with "{self.wake}")')
             return True
         if cmd.kind == "goal":
             self.speaker.say("On it.")
