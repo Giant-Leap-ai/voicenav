@@ -243,19 +243,27 @@ def parse_tree(text: str) -> tuple[str, list[dict[str, Any]]]:
     return header, out
 
 
+def _words(role: str) -> str:
+    """"SearchField" -> "search field", "PopUpButton" -> "pop-up button"."""
+    w = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", role).lower()
+    return w.replace("pop up", "pop-up").replace("check box", "checkbox")
+
+
 def _describe(role: str, label: str, value: str) -> str:
+    kind = _words(role)
     if role in TEXT_ROLES:
-        return f'Put the cursor in the {role} "{label}"'
+        what = "search" if role == "SearchField" or "search" in label.lower() else "type"
+        return f'Go to the {kind} "{label}", ready to {what}'
     if role in TOGGLE_ROLES:
         state = f" (now {value})" if value else ""
-        return f'Toggle the {role} "{label}"{state}'
+        return f'Toggle the {kind} "{label}"{state}'
     if role == "MenuItem":
         return f'Choose the menu item "{label}"'
     if role == "Link":
         return f'Open the link "{label}"'
     if role in ("PopUpButton", "MenuButton"):
-        return f'Open the {role} "{label}"' + (f" (now {value})" if value else "")
-    return f'Press the {role} "{label}"'
+        return f'Open the {kind} "{label}"' + (f" (now {value})" if value else "")
+    return f'Press the {kind} "{label}"'
 
 
 def element_options(elements: Iterable[dict[str, Any]]) -> list[Option]:
@@ -275,15 +283,33 @@ def element_options(elements: Iterable[dict[str, Any]]) -> list[Option]:
     return out
 
 
+def _step_words(a: dict[str, Any]) -> str:
+    """A routine step in plain words. Typed text is left out: it may be private."""
+    name, inp = a.get("name", ""), a.get("input", {}) or {}
+    if name == "open_app":
+        return f"open the {inp.get('name', '')} app"
+    if name == "ui_menu":
+        return "choose " + " > ".join(str(x) for x in inp.get("path", []))
+    if name == "key":
+        return f"press {inp.get('text', '')}"
+    if name in ("ui_press", "ui_set_value"):
+        loc = inp.get("locator") or {}
+        label = loc.get("title") or loc.get("desc") or inp.get("name") or "a control"
+        return f'{"press" if name == "ui_press" else "fill in"} "{label}"'
+    if name == "type":
+        return "type some text"
+    return name.replace("_", " ")
+
+
 def routine_options(routines: dict[str, Any]) -> list[Option]:
     out = []
     for i, (key, r) in enumerate(routines.items(), start=1):
-        steps = ", ".join(a["name"] for a in r.get("actions", []))
+        steps = ", then ".join(_step_words(a) for a in r.get("actions", []))
         out.append(
             Option(
                 key=f"routine_{i}",
                 kind="routine",
-                description=f'Run the saved shortcut for "{r.get("utterance", key)}" ({steps})',
+                description=f'Run the saved shortcut "{r.get("utterance", key)}": {steps}',
                 routine_key=key,
                 actions=r.get("actions", []),
             )

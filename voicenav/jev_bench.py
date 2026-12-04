@@ -178,6 +178,8 @@ class Pick:
     ms: float
     cost: float | None = None
     error: str = ""
+    confidence: float | None = None
+    single_step: float | None = None
 
 
 def claude_pick(client: Any, model: str, effort: str, request: str, state: dict[str, Any], options: dict[str, Any]) -> Pick:
@@ -254,7 +256,8 @@ def run_bench(*, jev: bool = True, claude: bool = True, claude_model: str | None
         row: dict[str, Any] = {"request": request, "gold": g, "gold_desc": options[g].description}
         if jev and provider is not None:
             d, _ = provider.decide(request, tree)
-            row["jev"] = Pick(d.choice or NONE_KEY, d.execute, d.latency_ms or 0.0, d.cost, d.error)
+            row["jev"] = Pick(d.choice or NONE_KEY, d.execute, d.latency_ms or 0.0, d.cost, d.error,
+                              d.confidence, d.single_step)
             row["jev_conf"] = d.confidence
             row["jev_verdict"] = d.verdict
         if claude and client is not None:
@@ -266,8 +269,14 @@ def run_bench(*, jev: bool = True, claude: bool = True, claude_model: str | None
         for name in ("jev", "claude"):
             p = row.get(name)
             if p is not None:
-                mark = "ok" if p.choice == g else ("PASS" if not p.acts else "WRONG")
-                marks.append(f"{name} {mark} {p.choice} {p.ms:.0f}ms")
+                if p.choice == g:
+                    mark = "ok" if (p.acts or g == NONE_KEY) else "HELD"  # right pick, below a threshold
+                else:
+                    mark = "PASS" if not p.acts else "WRONG"
+                nums = ""
+                if p.confidence is not None:
+                    nums = f" c{p.confidence:.2f}" + (f" s{p.single_step:.2f}" if p.single_step is not None else "")
+                marks.append(f"{name} {mark} {p.choice}{nums} {p.ms:.0f}ms")
         out(f"{request!r:58} gold {g:14} | " + " | ".join(marks))
 
     out("")
@@ -289,4 +298,33 @@ def run_bench(*, jev: bool = True, claude: bool = True, claude_model: str | None
             out(f"  latency median {statistics.median(ms):.0f} ms, p90 {ms[min(len(ms) - 1, int(len(ms) * 0.9))]:.0f} ms")
         if costs:
             out(f"  cost ${sum(costs):.5f} total, ${sum(costs) / len(costs):.6f} per decision")
+    jev_rows = [r for r in rows if "jev" in r]
+    if jev_rows:
+        out("")
+        out(sweep(jev_rows, config.threshold, config.step_threshold))
     return 0
+
+
+def sweep(rows: list[dict[str, Any]], current: float, current_step: float) -> str:
+    """What Jev would have run at other thresholds, from the answers already received."""
+    single = sum(r["gold"] != NONE_KEY for r in rows)
+    lines = ["Jev threshold sweep (confidence / single step -> handled, wrong):"]
+    for conf in (0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 0.95):
+        cells = []
+        for step in (0.0, 0.3, 0.5, 0.7, 0.8):
+            handled = wrong = 0
+            for r in rows:
+                p = r["jev"]
+                if p.choice == NONE_KEY or p.confidence is None or p.confidence < conf:
+                    continue
+                if p.single_step is not None and p.single_step < step:
+                    continue
+                if p.choice == r["gold"]:
+                    handled += 1
+                else:
+                    wrong += 1
+            mark = "*" if (conf, step) == (current, current_step) else " "
+            cells.append(f"s>={step:.1f} {handled:2d}/{single} {wrong}w{mark}")
+        lines.append(f"  c>={conf:.2f}  " + "  ".join(cells))
+    lines.append("  (* = current setting. Choose the loosest setting that still shows 0 wrong, with some margin.)")
+    return "\n".join(lines)
