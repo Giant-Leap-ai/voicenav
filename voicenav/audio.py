@@ -13,7 +13,7 @@ import queue
 import sys
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 
 TARGET_RATE = 16000  # what Whisper expects
 
@@ -142,6 +142,101 @@ def _resample(audio: Any, rate: float) -> Any:
     return np.interp(x_new, x_old, audio).astype(np.float32)
 
 
+@dataclass
+class Heard:
+    """One piece of speech, transcribed."""
+
+    text: str
+    ready_s: float  # from the end of the last loud audio to the text being ready
+    early: bool  # finished on the end word, before the full silence gate
+    passes: int  # Whisper passes spent on it
+
+
+def _env_flag(name: str, default: bool) -> bool:
+    v = os.environ.get(name, "").strip().lower()
+    return default if not v else v not in ("0", "false", "no", "off")
+
+
+def segment_speech(
+    chunks: Iterable[tuple[float, Any]],
+    *,
+    rate: float,
+    threshold: float,
+    silence_seconds: float,
+    max_seconds: float,
+    transcribe_full: Callable[[Any], str],
+    streamer: Any | None = None,
+    end_word: str = "",
+    early_quiet: float = 0.25,
+    clock: Callable[[], float] = time.monotonic,
+    on_level: Callable[[float, bool], None] | None = None,
+) -> Iterator[Heard]:
+    """Energy-gated speech segmentation over ``(capture_time, mono_chunk)`` pairs.
+
+    Without ``streamer`` a piece is transcribed in one pass after ``silence_seconds`` of
+    quiet (the old behaviour). With a :class:`~voicenav.stream_stt.StreamingTranscriber` it
+    is transcribed as it comes in, and a piece ending in ``end_word`` finishes after
+    ``early_quiet`` instead of the full gate.
+    """
+    import numpy as np
+
+    from .stream_stt import ends_with_word
+    from .voice import _END_ALIASES
+
+    speech: list[Any] = []
+    active = False
+    quiet = length = 0.0
+    last_loud = 0.0
+    passes0 = streamer.passes if streamer is not None else 0
+
+    def reset() -> None:
+        nonlocal speech, active, quiet, length
+        speech, active, quiet, length = [], False, 0.0, 0.0
+        if streamer is not None:
+            streamer.reset()
+
+    for t, chunk in chunks:
+        rms = float(np.sqrt(np.mean(chunk**2))) if len(chunk) else 0.0
+        loud = rms > threshold
+        if on_level is not None:
+            on_level(rms, loud or active)
+        if not (loud or active):
+            continue
+        active = True
+        if streamer is not None:
+            streamer.add(chunk, loud)
+        else:
+            speech.append(chunk)
+        dur = len(chunk) / rate
+        length += dur
+        if loud:
+            quiet, last_loud = 0.0, t
+        else:
+            quiet += dur
+        early = False
+        if streamer is not None:
+            if loud and streamer.due():
+                streamer.run_pass()
+            elif not loud and quiet >= early_quiet and streamer.stale and length - quiet >= 0.15:
+                text = streamer.run_pass()
+                early = bool(end_word) and ends_with_word(text, end_word, _END_ALIASES)
+        if not (early or quiet >= silence_seconds or length >= max_seconds):
+            continue
+        if length - quiet < 0.15:
+            reset()  # a click; a lone "send" is about 0.3 s, so that stays
+            continue
+        if streamer is not None:
+            text = streamer.finish()
+            passes = streamer.passes - passes0
+            passes0 = streamer.passes
+        else:
+            text = transcribe_full(np.concatenate(speech))
+            passes = 1
+        ready = max(0.0, clock() - last_loud)
+        reset()
+        yield Heard(text.strip(), ready, early, passes)
+
+
 def whisper_source(
     model_size: str = "base.en",
     *,
@@ -150,27 +245,37 @@ def whisper_source(
     silence_seconds: float = 0.8,
     max_seconds: float = 20.0,
     meter: bool = True,
+    end_word: str | None = None,
+    stream: bool | None = None,
     out: Callable[[str], None] = lambda s: print(s, file=sys.stderr, flush=True),
 ) -> Iterator[str]:
     """Microphone -> utterances, transcribed locally with faster-whisper.
 
-    Segmentation is an energy gate; audio never leaves the machine. Needs the ``voice``
+    Segmentation is an energy gate; audio never leaves the machine. With streaming on (the
+    default, ``VOICENAV_STREAM=0`` turns it off) the text is built while you speak and a
+    piece ending in ``end_word`` is finished as soon as you pause. Needs the ``voice``
     extra. Status (device, meter, warnings, transcripts) goes to ``out`` / stderr.
     """
     import numpy as np
     import sounddevice as sd
 
+    from .stream_stt import StreamingTranscriber, faster_whisper_words
+
+    if stream is None:
+        stream = _env_flag("VOICENAV_STREAM", True)
+    if end_word is None:
+        end_word = os.environ.get("VOICENAV_SEND_WORD", "send")
     device = resolve_device(mic, list_inputs(sd))
     rate = device.default_rate or TARGET_RATE
     out(f"🎙  microphone: [{device.index}] {device.name} @ {int(rate)} Hz")
     model, how = load_whisper(model_size)
-    out(f"🧠 whisper {model_size} on {how}")
+    out(f"🧠 whisper {model_size} on {how}" + (", streaming" if stream else ""))
 
     block = int(rate * 0.03)
-    frames: "queue.Queue[np.ndarray]" = queue.Queue()
+    frames: "queue.Queue[tuple[float, np.ndarray]]" = queue.Queue()
 
     def on_audio(indata, _frames, _time, _status):  # pragma: no cover - audio thread
-        frames.put(indata[:, 0].copy())
+        frames.put((time.monotonic(), indata[:, 0].copy()))
 
     watch = LevelWatch(threshold)
     tty = meter and sys.stderr.isatty()
@@ -180,44 +285,45 @@ def whisper_source(
         if tty:
             sys.stderr.write("\r" + " " * 70 + "\r")
 
+    def on_level(rms: float, speaking: bool) -> None:
+        nonlocal last_draw
+        warning = watch.update(rms)
+        if warning:
+            clear_meter()
+            out(f"⚠️  {warning}")
+        now = time.monotonic()
+        if tty and now - last_draw > 0.1:
+            state = "speech" if speaking else "listening"
+            sys.stderr.write(f"\r  level {meter_bar(rms)} {state:<9}")
+            sys.stderr.flush()
+            last_draw = now
+
+    def transcribe_full(audio: Any) -> str:
+        clear_meter()
+        out("  … transcribing")
+        segments, _ = model.transcribe(_resample(audio, rate), language="en", vad_filter=True)
+        return " ".join(s.text.strip() for s in segments).strip()
+
+    streamer = StreamingTranscriber(faster_whisper_words(model), rate=rate, resample=_resample) if stream else None
+
+    def chunks() -> Iterator[tuple[float, Any]]:
+        while True:
+            yield frames.get()
+
     with sd.InputStream(device=device.index, samplerate=rate, channels=1, dtype="float32",
                         blocksize=block, callback=on_audio):
-        speech: list[np.ndarray] = []
-        quiet = 0.0
-        while True:
-            chunk = frames.get()
-            rms = float(np.sqrt(np.mean(chunk**2)))
-            warning = watch.update(rms)
-            if warning:
-                clear_meter()
-                out(f"⚠️  {warning}")
-            loud = rms > threshold
-            now = time.monotonic()
-            if tty and now - last_draw > 0.1:
-                state = "speech" if (loud or speech) else "listening"
-                sys.stderr.write(f"\r  level {meter_bar(rms)} {state:<9}")
-                sys.stderr.flush()
-                last_draw = now
-            if loud or speech:
-                speech.append(chunk)
-            if not speech:
-                continue
-            quiet = 0.0 if loud else quiet + len(chunk) / rate
-            length = sum(len(c) for c in speech) / rate
-            if quiet >= silence_seconds or length >= max_seconds:
-                audio = _resample(np.concatenate(speech), rate)
-                speech, quiet = [], 0.0
-                if length - silence_seconds < 0.15:
-                    continue  # a click; a lone "send" is ~0.3s, so keep that
-                clear_meter()
-                out("  … transcribing")
-                segments, _ = model.transcribe(audio, language="en", vad_filter=True)
-                text = " ".join(s.text.strip() for s in segments).strip()
-                if text:
-                    out(f"👂 heard: {text}")
-                    yield text
-                else:
-                    out("👂 heard sound but no words")
+        for heard in segment_speech(
+            chunks(), rate=rate, threshold=threshold, silence_seconds=silence_seconds,
+            max_seconds=max_seconds, transcribe_full=transcribe_full, streamer=streamer,
+            end_word=end_word, on_level=on_level,
+        ):
+            clear_meter()
+            note = f"{heard.ready_s:.2f} s after you stopped" + (", on the end word" if heard.early else "")
+            if heard.text:
+                out(f"👂 heard: {heard.text}  ({note})")
+                yield heard.text
+            else:
+                out("👂 heard sound but no words")
 
 
 def mic_test(mic: str | int | None, seconds: float = 5.0, out: Callable[[str], None] = print) -> float:

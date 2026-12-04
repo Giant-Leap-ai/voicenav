@@ -26,3 +26,6 @@ mouse or keyboard. Read README.md for the architecture.
   only through `PyAutoGUIExecutor.to_logical`/`to_model` (they use `self.view`). Post-action
   waits go through `settle.py`; don't add fixed sleeps.
 - The run log stores typed text in plain JSONL under `~/.voicenav`; never commit it.
+- Speech is segmented in `audio.segment_speech` (testable without a mic); streaming lives in
+  `voicenav/stream_stt.py`. The end word may finish a piece early only when the streaming
+  pass's text ends with it; the `VoiceApp` still decides what "send" means.

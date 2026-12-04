@@ -67,6 +67,13 @@ mic ──► local Whisper ──► wake word / stop / reply parsing ──►
   reduction plus LANCZOS and saved as fast PNG: about 190 ms of processing per 5K screenshot
   becomes about 35 ms. `voicenav speed` measures old against new on your Mac, and `-v` prints
   per-step time for the model, the actions, the settling and the screenshots.
+- **Streaming transcription**: Whisper transcribes while you speak. Every second of new
+  speech the uncommitted audio is transcribed again with word timestamps; words two passes
+  agree on are kept and their audio dropped, so each pass stays short. When you pause for
+  0.25 s the rest is transcribed at once, and if it ends in the end word ("send") the request
+  goes straight away instead of after the 0.8 s silence gate. Each "heard" line says how
+  long after you stopped the text was ready; `--no-stream` (or `VOICENAV_STREAM=0`) gives
+  the old one-pass behaviour for comparison.
 - **Demo**: `voicenav demo` runs four fixed Calculator goals under each stage of the project,
   all from this checkout: `screens` (Claude with screenshots only, fixed waits, old
   screenshots, like v0.4), `ax` (plus the accessibility helper, v0.5), `fast` (event settling
@@ -163,6 +170,7 @@ because pyautogui's own combos don't reach system shortcuts on macOS.
 | `VOICENAV_WHISPER_DEVICE` | auto | `mps` (Apple GPU, tried first on Apple Silicon) or `cpu` |
 | `VOICENAV_SEND_WORD` | `send` | word that finishes a request; empty: the first pause does |
 | `VOICENAV_SEND_TIMEOUT` | `60` | seconds of silence before an unfinished request is dropped |
+| `VOICENAV_STREAM` | `1` | `0` transcribes each piece in one pass after the silence gate (old behaviour) |
 | `VOICENAV_MIC` | system input | microphone index or part of its name |
 | `VOICENAV_MIC_THRESHOLD` | `0.015` | input level that counts as speech |
 | `VOICENAV_MAX_EDGE` | `1280` | long edge of screenshots sent to the model |

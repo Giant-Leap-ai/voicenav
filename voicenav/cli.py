@@ -162,7 +162,8 @@ def cmd_listen(args: argparse.Namespace) -> int:
     if args.input == "stdin":
         source = stdin_source()
     else:
-        source = whisper_source(args.whisper_model, mic=args.mic, threshold=args.mic_threshold)
+        source = whisper_source(args.whisper_model, mic=args.mic, threshold=args.mic_threshold,
+                                end_word=args.send_word, stream=args.stream)
     listener = Listener(source)
     store = RoutineStore()
     runner = GoalRunner(
@@ -373,6 +374,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                    help="microphone index or part of its name (see `voicenav mics`); default: system input")
     p.add_argument("--mic-threshold", type=float, default=float(os.environ.get("VOICENAV_MIC_THRESHOLD", "0.015")),
                    help="input level that counts as speech (default 0.015)")
+    p.add_argument("--stream", action=argparse.BooleanOptionalAction, default=None,
+                   help="transcribe while you speak (default on; VOICENAV_STREAM=0 turns it off)")
     p.set_defaults(func=cmd_listen)
 
     p = sub.add_parser("mics", help="list microphones, or test one with --test")
