@@ -7,6 +7,9 @@ name = "voicenav"
 version = "0.8.1"
 description = "Operate the whole computer by voice, without a mouse or keyboard."
 requires-python = ">=3.10"
+license = "MIT"
+authors = [{ name = "Lucas Young" }]
+readme = "README.md"
 dependencies = [
     "pyautogui>=0.9.54",
     "mss>=9.0",

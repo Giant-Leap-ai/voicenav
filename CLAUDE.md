@@ -1,7 +1,7 @@
 # Voice Navigation
 
 Voice-controlled computer navigation: the user operates the whole computer by voice, with no
-mouse or keyboard. Read README.md for the architecture.
+mouse or keyboard. Read README.md for the overview and docs/REFERENCE.md for the full architecture and settings.
 
 - Python package `voicenav`, venv in `.venv` (`pip install -e '.[all]'`). Run tests with
   `.venv/bin/python -m pytest`; display tests need `xvfb-run` on Linux.
