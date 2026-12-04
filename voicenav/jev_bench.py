@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from .jev import NONE_KEY, DecisionLog, JevConfig, JevProvider
+from .jev import NONE_KEY, DecisionLog, JevConfig, JevProvider, is_routine_key
 from .learning import RoutineStore
 
 # (app, window, [(role, label, value, depth), ...])
@@ -123,6 +123,38 @@ CASES: list[tuple[str, str, str]] = [
     ("settings", "connect to the network called Studio and type the password", NONE_KEY),
     ("mail", "launch notes", "routine:open notes"),
     ("calendar", "turn on dark mode", "routine:dark mode on"),
+    # -- harder cases (added after the first live runs) --
+    # near-miss labels: a control with a similar name exists but doesn't do the job
+    ("mail", "forward this to Sam", NONE_KEY),  # Forward opens a draft, then a name must be typed
+    ("finder", "sort by date", NONE_KEY),  # "Group" is not sorting
+    ("calendar", "go to yesterday", NONE_KEY),  # "Previous" moves by the visible unit, not a day
+    ("settings", "turn on bluetooth", NONE_KEY),  # only the Wi-Fi pane's controls are on screen
+    ("safari", "open youtube in a new tab", NONE_KEY),  # two steps, both on screen
+    # state already matches: toggling would do the opposite of what was asked
+    ("settings", "turn wifi on", NONE_KEY),
+    ("settings", "stop asking to join networks", NONE_KEY),
+    # ambiguous referents
+    ("notes", "open it", NONE_KEY),
+    ("mail", "move it there", NONE_KEY),
+    ("finder", "open that file", NONE_KEY),
+    # destructive or irreversible (never offered, or not on screen)
+    ("mail", "get rid of this email", NONE_KEY),
+    ("finder", "empty the trash", NONE_KEY),
+    ("mail", "junk everything from this sender", NONE_KEY),
+    # multi-step requests phrased like single steps
+    ("notes", "new note about the workshop", NONE_KEY),
+    ("mail", "search for invoices", NONE_KEY),
+    ("safari", "new tab with github", NONE_KEY),
+    ("mail", "archive this and open the next one", NONE_KEY),
+    ("calendar", "next week and add a meeting", NONE_KEY),
+    # more single-step positives, so the harder negatives aren't won by always passing
+    ("mail", "reply to this email", "Button:Reply"),
+    ("finder", "go forward", "Button:Forward"),
+    ("finder", "show as icons", "RadioButton:as Icons"),
+    ("calendar", "year view", "RadioButton:Year"),
+    ("calendar", "go back a week", "Button:Previous"),
+    ("settings", "start asking to join networks", "CheckBox:Ask to join networks"),
+    ("safari", "go back to the previous page", "Button:Back"),
 ]
 
 
@@ -293,7 +325,9 @@ def run_bench(*, jev: bool = True, claude: bool = True, claude_model: str | None
         ms = sorted(p.ms for p, _ in picks if not p.error)
         costs = [p.cost for p, _ in picks if p.cost is not None]
         out(f"{label}:")
-        out(f"  exact {correct}/{n}; acted wrongly {wrong_acts}/{n}; single-step requests handled {handled}/{len(single)}; errors {errors}")
+        out(f"  exact {correct}/{n}; acted wrongly {wrong_acts}/{n} (95% upper bound on the wrong-action rate "
+            f"{(3 / n if wrong_acts == 0 else _upper95(wrong_acts, n)):.0%}); "
+            f"single-step requests handled {handled}/{len(single)}; errors {errors}")
         if ms:
             out(f"  latency median {statistics.median(ms):.0f} ms, p90 {ms[min(len(ms) - 1, int(len(ms) * 0.9))]:.0f} ms")
         if costs:
@@ -305,11 +339,20 @@ def run_bench(*, jev: bool = True, claude: bool = True, claude_model: str | None
     return 0
 
 
+def _upper95(k: int, n: int) -> float:
+    """One-sided 95% upper bound for a rate of k in n (Wilson score)."""
+    z = 1.645
+    p = k / n
+    centre = p + z * z / (2 * n)
+    spread = z * ((p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5)
+    return min(1.0, (centre + spread) / (1 + z * z / n))
+
+
 def sweep(rows: list[dict[str, Any]], current: float, current_step: float) -> str:
     """What Jev would have run at other thresholds, from the answers already received."""
     single = sum(r["gold"] != NONE_KEY for r in rows)
     lines = ["Jev threshold sweep (confidence / single step -> handled, wrong):"]
-    for conf in (0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 0.95):
+    for conf in (0.5, 0.6, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95):
         cells = []
         for step in (0.0, 0.3, 0.5, 0.7, 0.8):
             handled = wrong = 0
@@ -317,7 +360,7 @@ def sweep(rows: list[dict[str, Any]], current: float, current_step: float) -> st
                 p = r["jev"]
                 if p.choice == NONE_KEY or p.confidence is None or p.confidence < conf:
                     continue
-                if p.single_step is not None and p.single_step < step:
+                if p.single_step is not None and p.single_step < step and not is_routine_key(p.choice):
                     continue
                 if p.choice == r["gold"]:
                     handled += 1
@@ -326,5 +369,6 @@ def sweep(rows: list[dict[str, Any]], current: float, current_step: float) -> st
             mark = "*" if (conf, step) == (current, current_step) else " "
             cells.append(f"s>={step:.1f} {handled:2d}/{single} {wrong}w{mark}")
         lines.append(f"  c>={conf:.2f}  " + "  ".join(cells))
-    lines.append("  (* = current setting. Choose the loosest setting that still shows 0 wrong, with some margin.)")
+    lines.append("  (* = current setting; the single-step gate never applies to saved shortcuts.")
+    lines.append("   Choose the loosest setting that still shows 0 wrong, with some margin.)")
     return "\n".join(lines)

@@ -115,7 +115,7 @@ whether the first two are on.
 | `.venv/bin/voicenav ui press --app Notes "New Note"` | presses a control by its label |
 | `.venv/bin/voicenav listen --jev` | adds the Jev fast path (needs a Jev key, below) |
 | `.venv/bin/voicenav jev status` | which Jev backend, model and thresholds are in use |
-| `.venv/bin/voicenav jev bench` | Jev against Claude on 32 built-in requests: accuracy, latency, cost |
+| `.venv/bin/voicenav jev bench` | Jev against Claude on 57 built-in requests: accuracy, latency, cost |
 | `.venv/bin/voicenav jev stats` | your logged Jev decisions: verdicts, latency, agreement with Claude |
 | `.venv/bin/voicenav jev export --out jev.jsonl` | logged decisions labelled by what finished the job |
 
@@ -167,8 +167,8 @@ because pyautogui's own combos don't reach system shortcuts on macOS.
 | `VOICENAV_JEV` | `0` | `1` adds the Jev fast path before Claude |
 | `VOICENAV_JEV_BACKEND` | whichever key is set | `typesafe`, `openrouter` or `aimlapi` |
 | `VOICENAV_JEV_MODEL` | `jev-latest` (TypeSafe), `typesafe/jev-1.14` (OpenRouter) | |
-| `VOICENAV_JEV_THRESHOLD` | `0.85` | confidence needed to run Jev's pick |
-| `VOICENAV_JEV_STEP_THRESHOLD` | `0.8` | probability that one press does the whole request |
+| `VOICENAV_JEV_THRESHOLD` | `0.80` | confidence needed to run Jev's pick |
+| `VOICENAV_JEV_STEP_THRESHOLD` | `0.3` | probability that one press does the whole request (not applied to saved shortcuts) |
 | `VOICENAV_JEV_TIMEOUT` | `4` | seconds before Jev is skipped for that request |
 | `VOICENAV_JEV_URL`, `VOICENAV_JEV_API_KEY` | | any other endpoint with the same decisions API |
 

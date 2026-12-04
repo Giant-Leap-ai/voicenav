@@ -123,7 +123,9 @@ def test_interpret_applies_both_thresholds():
     c = config()
     assert interpret(answer("e2"), c).verdict == "execute"
     assert interpret(answer("e2", confidence=0.6), c).verdict == "escalate_low_confidence"
-    assert interpret(answer("e2", single=0.3), c).verdict == "escalate_multi_step"
+    assert interpret(answer("e2", single=0.2), c).verdict == "escalate_multi_step"
+    assert interpret(answer("routine_1", single=0.05), c).verdict == "execute"  # no step gate for shortcuts
+    assert interpret(answer("routine_1", confidence=0.7), c).verdict == "escalate_low_confidence"
     assert interpret(answer(NONE_KEY), c).verdict == "escalate_none"
     assert interpret({"answers": {"target": {"type": "refusal"}}}, c).verdict == "refusal"
 

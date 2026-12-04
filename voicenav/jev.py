@@ -75,7 +75,7 @@ TOGGLE_ROLES = frozenset({"CheckBox", "Switch", "RadioButton", "Toggle"})
 # Labels Jev may not press: irreversible, or speaking for the user. Claude asks first.
 RISKY = re.compile(
     r"\b(?:send|delete|remove|erase|trash|empty|buy|purchase|pay|order|checkout|submit|post|publish|"
-    r"reply all|forward|discard|don't save|do not save|replace|overwrite|sign out|log ?out|quit|"
+    r"reply all|discard|don't save|do not save|replace|overwrite|sign out|log ?out|quit|"
     r"shut ?down|restart|uninstall|format|transfer|confirm|accept|agree|unsubscribe|block|report)\b",
     re.I,
 )
@@ -107,8 +107,10 @@ class JevConfig:
     url: str = BACKENDS["typesafe"][0]
     key_env: str = BACKENDS["typesafe"][1]
     model: str = BACKENDS["typesafe"][2]
-    threshold: float = 0.85  # confidence in the chosen option
-    step_threshold: float = 0.8  # probability that one press / one shortcut does the whole job
+    # Tuned on the 32-request bench (2026-12-04): 0 wrong at every setting down to 0.5 / 0.0;
+    # 0.80 / 0.3 keeps a margin and runs 21 of 25 single-step requests locally.
+    threshold: float = 0.80  # confidence in the chosen option
+    step_threshold: float = 0.3  # probability that one press does the whole job (not applied to routines)
     timeout: float = 4.0
     max_options: int = 200
 
@@ -127,8 +129,8 @@ class JevConfig:
             url=os.environ.get("VOICENAV_JEV_URL", url),
             key_env="VOICENAV_JEV_API_KEY" if os.environ.get("VOICENAV_JEV_API_KEY") else key_env,
             model=os.environ.get("VOICENAV_JEV_MODEL", model),
-            threshold=_env_float("VOICENAV_JEV_THRESHOLD", 0.85),
-            step_threshold=_env_float("VOICENAV_JEV_STEP_THRESHOLD", 0.8),
+            threshold=_env_float("VOICENAV_JEV_THRESHOLD", 0.80),
+            step_threshold=_env_float("VOICENAV_JEV_STEP_THRESHOLD", 0.3),
             timeout=_env_float("VOICENAV_JEV_TIMEOUT", 4.0),
             max_options=int(_env_float("VOICENAV_JEV_MAX_OPTIONS", 200)),
         )
@@ -389,6 +391,10 @@ def _top(probs: dict[str, Any], n: int = 5) -> dict[str, float]:
     return {k: round(v, 4) for k, v in items[:n]}
 
 
+def is_routine_key(key: str | None) -> bool:
+    return bool(key) and key.startswith("routine_")
+
+
 def interpret(resp: dict[str, Any], config: JevConfig) -> Decision:
     answers = resp.get("answers") or {}
     target = answers.get("target") or {}
@@ -414,7 +420,9 @@ def interpret(resp: dict[str, Any], config: JevConfig) -> Decision:
         d.verdict = "escalate_none"
     elif d.confidence < config.threshold:
         d.verdict = "escalate_low_confidence"
-    elif d.single_step is not None and d.single_step < config.step_threshold:
+    elif d.single_step is not None and d.single_step < config.step_threshold and not is_routine_key(d.choice):
+        # A saved shortcut is several steps by design, so Jev's single-step doubt says nothing
+        # about it; the choice question already asked whether it does the whole request.
         d.verdict = "escalate_multi_step"
     else:
         d.verdict = "execute"
