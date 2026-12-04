@@ -115,7 +115,7 @@ def test_options_skip_risky_disabled_duplicate_and_static_elements():
     _, els = parse_tree(TREE_TEXT)
     keys = {o.key: o for o in element_options(els)}
     assert set(keys) == {"e2", "e5", "e9"}
-    assert keys["e5"].description.startswith("Put the cursor")
+    assert keys["e5"].description == 'Go to the search field "Search", ready to search'
     assert keys["e9"].description.startswith("Toggle")
 
 
@@ -250,3 +250,23 @@ def test_bench_cases_resolve_to_real_options():
         opts = {o.key: o for o in p.options_for(render_screen(screen))}
         g = gold_key(gold, opts)
         assert (g == NONE_KEY) == (gold == NONE_KEY), (request, gold)
+
+
+def test_routine_options_say_what_the_shortcut_does_without_typed_text():
+    from voicenav.jev import routine_options
+
+    opts = routine_options({"open notes": {"utterance": "open notes", "actions": [
+        {"name": "open_app", "input": {"name": "Notes"}}, {"name": "type", "input": {"text": "secret"}}]}})
+    assert opts[0].description == 'Run the saved shortcut "open notes": open the Notes app, then type some text'
+
+
+def test_bench_sweep_counts_handled_and_wrong():
+    from voicenav.jev_bench import Pick, sweep
+
+    rows = [{"gold": "e1", "jev": Pick("e1", True, 1, confidence=0.9, single_step=0.6)},
+            {"gold": "e2", "jev": Pick("e3", False, 1, confidence=0.55, single_step=0.9)},
+            {"gold": NONE_KEY, "jev": Pick(NONE_KEY, False, 1, confidence=0.99, single_step=0.1)}]
+    text = sweep(rows, 0.85, 0.8)
+    lines = {l.split()[0]: l for l in text.splitlines()[1:-1]}
+    assert "s>=0.0  1/2 1w" in lines["c>=0.50"]
+    assert "s>=0.5  1/2 0w" in lines["c>=0.85"] and "s>=0.7  0/2 0w" in lines["c>=0.85"]
