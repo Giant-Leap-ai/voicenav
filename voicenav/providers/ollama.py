@@ -31,6 +31,7 @@ Each action is {"name": <one of the names below>, "input": {...}}:
 - key: {"text": "ctrl+s"}  (keys joined with +; use cmd on macOS)
 - wait: {"duration": seconds}
 - open_app: {"name": "Notes"}  (opens or focuses an app by name; prefer this to a launcher)
+- full_screenshot: {}  (the whole screen, when screenshots show only the front window)
 Set "done": true with an empty "actions" list when the goal is finished, or when you need \
 to ask the user something; put the sentence to say aloud in "message". You will get a new \
 screenshot after your actions run.\

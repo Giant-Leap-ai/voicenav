@@ -5,7 +5,14 @@ Three coordinate spaces are in play:
 - logical points: what pyautogui moves and clicks in,
 - model space: the downscaled screenshot the backend sees (long edge <= ``max_long_edge``).
 
-Backends only ever see model space; this module converts in both directions.
+Backends only ever see model space; this module converts in both directions. When the
+accessibility helper knows the front window, screenshots show only that window (plus a small
+margin), so model space is the latest screenshot's crop: ``self.view`` holds where that crop
+sits on screen, and every coordinate conversion goes through it.
+
+After an action, the executor waits for the screen to settle instead of sleeping a fixed time:
+it fingerprints the front window's accessibility tree before the action and polls it after,
+returning as soon as it has changed and then held still briefly (see ``settle.py``).
 
 On macOS, when the accessibility helper is built (see ax.py), the executor also runs the
 ui_* actions, which act on named elements, and it ties each plain left click to the element
@@ -20,13 +27,37 @@ import os
 import sys
 import time
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from typing import Any, Callable
 
 from .actions import Action, ActionResult, ScreenInfo
 from .ax import RETRYABLE, AXClient, AXError, clean_locator, describe_node, frame_center, render_menu, render_tree
+from .settle import SettleTimes, fingerprint_tree, settle_profile, wait_for_settle
 
 MAX_ZOOM_EDGE = 2576  # the model's long-edge image limit
 DEFAULT_LONG_EDGE = 1280
+# A window crop is skipped when the window fills nearly the whole screen anyway.
+CROP_MIN_GAIN = 0.85
+CROP_MARGIN = 12  # logical points around the window, so edges and shadows stay visible
+CROP_MIN_SIZE = 240
+
+
+@dataclass(frozen=True)
+class View:
+    """What the latest screenshot showed: a rectangle in logical points, and its size in model
+    pixels. Model coordinates from the backend refer to this."""
+
+    left: int
+    top: int
+    width: int
+    height: int
+    model_w: int
+    model_h: int
+    app: str = ""  # set when the view is a window crop
+
+    @property
+    def cropped(self) -> bool:
+        return bool(self.app)
 
 
 def current_platform() -> str:
@@ -120,13 +151,22 @@ class PyAutoGUIExecutor(Executor):
         ax: Any | None = None,
         record_elements: bool | None = None,
         locator_wait: float = 2.0,
+        settle: str | None = None,
+        crop_window: bool | None = None,
+        grab_region: Callable[[int, int, int, int], Any] | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         injected = gui is not None
         if gui is None:
             gui = import_pyautogui()
         self._gui = gui
         self._grab = grab or _mss_grab
+        # (left, top, width, height) in logical points -> image of that region. By default the
+        # whole screen is grabbed and cropped: grabber region units differ between platforms
+        # and scale factors, a crop of the full grab is always right.
+        self._grab_region = grab_region
         self._sleep = sleep
+        self._clock = clock
         self._settle = settle_seconds
         self.platform = platform or current_platform()
         self._launch = launcher or launch_app
@@ -152,6 +192,16 @@ class PyAutoGUIExecutor(Executor):
         self._replay: Action | None = None
         # macOS wheel "clicks" are tiny compared with Windows/Linux.
         self._scroll_unit = scroll_clicks_per_unit or (10 if self.platform == "macos" else 3)
+        # "event": wait for the accessibility tree to change and hold still; "fixed": sleep.
+        if settle is None:
+            settle = "fixed" if injected else os.environ.get("VOICENAV_SETTLE", "event")
+        self.settle_mode = settle if settle in ("event", "fixed") else "event"
+        if crop_window is None:
+            crop_window = not injected and os.environ.get("VOICENAV_SHOT_CROP", "1") != "0"
+        self._crop = crop_window and self._ax is not None
+        self._legacy_shots = os.environ.get("VOICENAV_SHOT", "") == "legacy"
+        self._max_edge = max_long_edge
+        self.last_times = SettleTimes()
 
         logical_w, logical_h = gui.size()
         self._logical = (int(logical_w), int(logical_h))
@@ -161,7 +211,9 @@ class PyAutoGUIExecutor(Executor):
             height=max(1, round(self._logical[1] * scale)),
             platform=self.platform,
             ax=self._ax is not None,
+            crop=self._crop,
         )
+        self.view = self._full_view()
 
     # -- coordinate conversion -----------------------------------------------------
 
@@ -177,15 +229,20 @@ class PyAutoGUIExecutor(Executor):
             f"logical x{pw / self._logical[0]:.2f} = physical)"
         )
 
+    def _full_view(self) -> View:
+        return View(0, 0, self._logical[0], self._logical[1], self.screen.width, self.screen.height)
+
     def to_logical(self, x: float, y: float) -> tuple[int, int]:
-        lx = round(x * self._logical[0] / self.screen.width)
-        ly = round(y * self._logical[1] / self.screen.height)
+        v = self.view
+        lx = round(v.left + x * v.width / v.model_w)
+        ly = round(v.top + y * v.height / v.model_h)
         return (min(max(lx, 0), self._logical[0] - 1), min(max(ly, 0), self._logical[1] - 1))
 
     def to_model(self, lx: float, ly: float) -> tuple[int, int]:
+        v = self.view
         return (
-            round(lx * self.screen.width / self._logical[0]),
-            round(ly * self.screen.height / self._logical[1]),
+            round((lx - v.left) * v.model_w / v.width),
+            round((ly - v.top) * v.model_h / v.height),
         )
 
     # -- screen --------------------------------------------------------------------
@@ -193,13 +250,64 @@ class PyAutoGUIExecutor(Executor):
     def _grab_physical(self) -> Any:
         return self._grab()
 
-    def screenshot(self) -> bytes:
-        img = self._grab_physical()
-        if img.size != (self.screen.width, self.screen.height):
-            from PIL import Image
+    def _window_view(self) -> View | None:
+        """The front window, padded and clipped to the screen, as a view; None for full screen."""
+        if not self._crop or self._ax is None:
+            return None
+        try:
+            tree = self._ax.call("tree", scope="window", max_nodes=1)
+        except AXError:
+            return None
+        nodes = tree.get("nodes") or []
+        frame = nodes[0].get("frame") if nodes else None
+        if not frame or len(frame) != 4:
+            return None
+        x, y, w, h = (float(v) for v in frame)
+        sw, sh = self._logical
+        left, top = max(0, int(x - CROP_MARGIN)), max(0, int(y - CROP_MARGIN))
+        right, bottom = min(sw, int(x + w + CROP_MARGIN)), min(sh, int(y + h + CROP_MARGIN))
+        cw, ch = right - left, bottom - top
+        if cw < CROP_MIN_SIZE or ch < CROP_MIN_SIZE or cw * ch > CROP_MIN_GAIN * sw * sh:
+            return None
+        scale = min(1.0, self._max_edge / max(cw, ch))
+        return View(left, top, cw, ch, max(1, round(cw * scale)), max(1, round(ch * scale)),
+                    app=str(tree.get("app") or "the front app"))
 
-            img = img.resize((self.screen.width, self.screen.height), Image.LANCZOS)
-        return _to_png(img)
+    def _capture(self, view: View) -> Any:
+        """The view's region as a PIL image, at whatever resolution the grabber gives."""
+        if not view.cropped:
+            return self._grab_physical()
+        if self._grab_region is not None:
+            return self._grab_region(view.left, view.top, view.width, view.height)
+        img = self._grab_physical()
+        s = img.size[0] / self._logical[0]
+        return img.crop((int(view.left * s), int(view.top * s),
+                         int((view.left + view.width) * s), int((view.top + view.height) * s)))
+
+    def screenshot(self, full: bool = False) -> bytes:
+        t0 = self._clock()
+        if self._legacy_shots:
+            # The v0.5 pipeline, kept for before/after timing: whole screen, LANCZOS, default PNG.
+            self.view = self._full_view()
+            img = self._grab_physical()
+            if img.size != (self.view.model_w, self.view.model_h):
+                from PIL import Image
+
+                img = img.resize((self.view.model_w, self.view.model_h), Image.LANCZOS)
+            out = _to_png(img, fast=False)
+        else:
+            self.view = (None if full else self._window_view()) or self._full_view()
+            img = _downscale(self._capture(self.view), (self.view.model_w, self.view.model_h))
+            out = _to_png(img)
+        self.last_times.shot_ms = (self._clock() - t0) * 1000
+        return out
+
+    def view_caption(self) -> str:
+        v = self.view
+        if v.cropped:
+            return (f"This screenshot shows only the front window ({v.app}), {v.model_w}x{v.model_h} pixels; "
+                    "coordinates are pixels in this image. Call full_screenshot to see the whole screen.")
+        return f"Whole screen, {v.model_w}x{v.model_h} pixels."
 
     def _zoom(self, region: list[float]) -> bytes:
         x0, y0, x1, y1 = (float(v) for v in region)
@@ -207,13 +315,16 @@ class PyAutoGUIExecutor(Executor):
             raise ValueError("region must be [x0, y0, x1, y1] with x1 > x0 and y1 > y0")
         img = self._grab_physical()
         pw, ph = img.size
-        sx, sy = pw / self.screen.width, ph / self.screen.height
+        s = pw / self._logical[0]
+        (lx0, ly0), (lx1, ly1) = self.to_logical(x0, y0), self.to_logical(x1, y1)
         box = (
-            max(0, int(x0 * sx)),
-            max(0, int(y0 * sy)),
-            min(pw, int(round(x1 * sx))),
-            min(ph, int(round(y1 * sy))),
+            max(0, int(lx0 * s)),
+            max(0, int(ly0 * s)),
+            min(pw, int(round(lx1 * s))),
+            min(ph, int(round(ly1 * s))),
         )
+        if box[2] <= box[0] or box[3] <= box[1]:
+            raise ValueError("region is outside the screen")
         crop = img.crop(box)
         longest = max(crop.size)
         if longest > MAX_ZOOM_EDGE:
@@ -230,17 +341,35 @@ class PyAutoGUIExecutor(Executor):
         if handler is None:
             return ActionResult.failure(action, f"Action {action.name!r} is not supported here.")
         self._replay = None
+        self.last_times = SettleTimes()
+        profile = settle_profile(action) if self.settle_mode == "event" and self._ax is not None else None
+        before = self._fingerprint() if profile is not None else None
+        t0 = self._clock()
         try:
             out = handler(action.input)
         except AXError as exc:
             return ActionResult.failure(action, str(exc))
         except Exception as exc:  # report to the model rather than crash the goal
             return ActionResult.failure(action, f"{type(exc).__name__}: {exc}")
+        self.last_times.action_ms = (self._clock() - t0) * 1000
         if isinstance(out, bytes):
-            return ActionResult(action=action, image_png=out)
-        if action.name not in ("screenshot", "zoom", "cursor_position", "wait", "ui_tree"):
+            caption = self.view_caption() if action.name in ("screenshot", "full_screenshot") else None
+            return ActionResult(action=action, image_png=out, text=caption)
+        t1 = self._clock()
+        if profile is not None:
+            wait_for_settle(self._fingerprint, before, profile, sleep=self._sleep, clock=self._clock)
+        elif action.name == "open_app":
+            self._sleep(1.0)  # let the window come forward before the next screenshot
+        elif action.name not in ("screenshot", "zoom", "cursor_position", "wait", "ui_tree"):
             self._sleep(self._settle)
+        self.last_times.settle_ms = (self._clock() - t1) * 1000
         return ActionResult(action=action, text=out if isinstance(out, str) else "OK", replay=self._replay)
+
+    def _fingerprint(self) -> str | None:
+        try:
+            return fingerprint_tree(self._ax.call("tree", scope="window", max_nodes=150))
+        except AXError:
+            return None
 
     def _xy(self, inp: dict[str, Any], key: str = "coordinate") -> tuple[int, int] | None:
         c = inp.get(key)
@@ -280,6 +409,9 @@ class PyAutoGUIExecutor(Executor):
 
     def _do_screenshot(self, inp: dict[str, Any]) -> bytes:
         return self.screenshot()
+
+    def _do_full_screenshot(self, inp: dict[str, Any]) -> bytes:
+        return self.screenshot(full=True)
 
     def _do_zoom(self, inp: dict[str, Any]) -> bytes:
         return self._zoom(inp["region"])
@@ -366,7 +498,6 @@ class PyAutoGUIExecutor(Executor):
         if not name:
             raise ValueError("open_app needs a name")
         self._launch(name, self.platform)
-        self._sleep(1.0)  # let the window come forward before the next screenshot
         return f"Opened {name}; take a screenshot to confirm it is in front."
 
     def _do_key(self, inp: dict[str, Any]) -> None:
@@ -524,7 +655,7 @@ class DryRunExecutor(Executor):
         return self._inner.screenshot()
 
     def execute(self, action: Action) -> ActionResult:
-        if action.name in ("screenshot", "zoom", "cursor_position", "ui_tree"):
+        if action.name in ("screenshot", "full_screenshot", "zoom", "cursor_position", "ui_tree"):
             return self._inner.execute(action)
         if action.name == "ui_menu" and not (action.input.get("path") or []):
             return self._inner.execute(action)
@@ -550,21 +681,52 @@ def import_pyautogui() -> Any:
     return pyautogui
 
 
-def _to_png(img: Any) -> bytes:
+def _to_png(img: Any, fast: bool = True) -> bytes:
+    """PNG bytes. ``fast`` uses zlib level 1: about 4x quicker than the default for a
+    screenshot, and the model sees exactly the same pixels."""
     buf = io.BytesIO()
-    img.save(buf, format="PNG", optimize=False)
+    if fast:
+        img.save(buf, format="PNG", compress_level=1)
+    else:
+        img.save(buf, format="PNG", optimize=False)
     return buf.getvalue()
 
 
-def _mss_grab() -> Any:
-    import mss
+def _downscale(img: Any, size: tuple[int, int]) -> Any:
+    """Resize to ``size``: a cheap integer box reduction first, then LANCZOS on the small image.
+    Same look as a straight LANCZOS from full resolution at a fraction of the time."""
+    if img.size == size:
+        return img
     from PIL import Image
 
-    factory = getattr(mss, "MSS", None) or mss.mss
-    with factory() as sct:
-        mon = sct.monitors[1]  # primary display
-        shot = sct.grab(mon)
-        return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+    factor = int(min(img.size[0] / size[0], img.size[1] / size[1]))
+    if factor >= 2:
+        img = img.reduce(factor)
+    if img.size != size:
+        img = img.resize(size, Image.LANCZOS)
+    return img
+
+
+_SCT: Any = None
+
+
+def _sct() -> Any:
+    """One long-lived grabber: opening a new one per screenshot costs time on macOS."""
+    global _SCT
+    if _SCT is None:
+        import mss
+
+        factory = getattr(mss, "MSS", None) or mss.mss
+        _SCT = factory()
+    return _SCT
+
+
+def _mss_grab() -> Any:
+    from PIL import Image
+
+    sct = _sct()
+    shot = sct.grab(sct.monitors[1])  # primary display
+    return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
 
 
 def launch_app(name: str, platform: str) -> None:

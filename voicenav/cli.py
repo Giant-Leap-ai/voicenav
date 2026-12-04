@@ -51,6 +51,10 @@ def _event_printer(verbose: bool):
                 print(f"    ✗ {payload.error}")
         elif kind == "note" and verbose:
             print(f"  … {payload}")
+        elif kind == "timing" and verbose:
+            t = payload
+            print(f"    ⏱ model {t.model_ms:.0f} ms · actions {t.exec_ms:.0f} ms "
+                  f"(settle {t.settle_ms:.0f}, screenshots {t.shot_ms:.0f})")
 
     return on_event
 
@@ -140,6 +144,10 @@ def cmd_goal(args: argparse.Namespace) -> int:
             break
         outcome = runner.reply(answer)
     print(f"[{outcome.status} via {outcome.provider or '-'}, {outcome.steps} steps] {outcome.message}")
+    if args.verbose and outcome.timings:
+        model = sum(t.model_ms for t in outcome.timings)
+        work = sum(t.exec_ms for t in outcome.timings)
+        print(f"time: model {model:.0f} ms, actions {work:.0f} ms over {len(outcome.timings)} model calls")
     if outcome.promotion:
         print(
             f"Tip: this has run the same way {outcome.promotion.runs} times. "
@@ -302,6 +310,12 @@ def cmd_jev(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_speed(args: argparse.Namespace) -> int:
+    from .speed import run_speed
+
+    return run_speed(rounds=args.rounds)
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     from .executor import PyAutoGUIExecutor
 
@@ -384,6 +398,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--claude-model", default=None, help="bench: default VOICENAV_MODEL or claude-opus-5-5")
     p.add_argument("--claude-effort", default="low", help="bench: effort for the Claude decision (default low)")
     p.set_defaults(func=cmd_jev)
+
+    p = sub.add_parser("speed", help="time screenshots and post-action waits, old vs new (no model calls)")
+    p.add_argument("--rounds", type=int, default=3)
+    p.set_defaults(func=cmd_speed)
 
     p = sub.add_parser("check", help="check screen capture and credentials")
     p.set_defaults(func=cmd_check)

@@ -36,11 +36,14 @@ COMPUTER_MEMBERS: frozenset[str] = frozenset(
 # (``open -a`` on macOS) instead of driving a launcher whose shortcut may be rebound.
 # The ui_* actions act on the macOS accessibility tree (see ax.py): by element, not pixel.
 UI_ACTIONS: frozenset[str] = frozenset({"ui_tree", "ui_press", "ui_set_value", "ui_menu"})
-EXTRA_ACTIONS: frozenset[str] = frozenset({"open_app"}) | UI_ACTIONS
+# full_screenshot: the whole screen, when screenshots are cropped to the front window.
+EXTRA_ACTIONS: frozenset[str] = frozenset({"open_app", "full_screenshot"}) | UI_ACTIONS
 ALL_ACTIONS: frozenset[str] = COMPUTER_MEMBERS | EXTRA_ACTIONS
 
 # Members whose result must carry an image.
 IMAGE_MEMBERS: frozenset[str] = frozenset({"screenshot", "zoom"})
+# Every action whose result is an image, toolset member or not.
+IMAGE_ACTIONS: frozenset[str] = IMAGE_MEMBERS | {"full_screenshot"}
 
 
 @dataclass(frozen=True)
@@ -81,3 +84,4 @@ class ScreenInfo:
     height: int
     platform: str  # "macos", "windows" or "linux"
     ax: bool = False  # the accessibility helper is running: ui_* actions work
+    crop: bool = False  # screenshots show only the front window; full_screenshot shows everything

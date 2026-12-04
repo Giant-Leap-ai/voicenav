@@ -9,6 +9,7 @@ changed the screen.
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 from dataclasses import dataclass, field, replace
 from typing import Callable, Sequence
@@ -21,9 +22,24 @@ from .providers.base import GoalProvider, GoalSession, ProviderError, Turn
 log = logging.getLogger(__name__)
 
 # Events the UI can narrate or display: ("backend", name), ("action", Action),
-# ("note", text), ("result", ActionResult).
+# ("note", text), ("result", ActionResult), ("timing", StepTiming).
 EventFn = Callable[[str, object], None]
 GuardFn = Callable[[Action], "str | None"]
+
+
+@dataclass
+class StepTiming:
+    """One step, in milliseconds: the backend deciding, then the actions running (including
+    the wait for the screen to settle, and any screenshots taken as actions)."""
+
+    model_ms: float
+    exec_ms: float = 0.0
+    settle_ms: float = 0.0
+    shot_ms: float = 0.0
+    actions: int = 0
+
+    def record(self) -> dict[str, float]:
+        return {k: round(v, 1) if isinstance(v, float) else v for k, v in self.__dict__.items()}
 
 
 @dataclass
@@ -34,6 +50,7 @@ class GoalOutcome:
     steps: int = 0
     actions: list[Action] = field(default_factory=list)
     promotion: Candidate | None = None
+    timings: list[StepTiming] = field(default_factory=list)
 
     @property
     def awaiting_reply(self) -> bool:
@@ -70,6 +87,7 @@ class GoalRunner:
         # One id per spoken request, written to the run log and handed to providers that
         # keep their own records (Jev's decision log), so the two can be joined later.
         self.run_id = ""
+        self._timings: list[StepTiming] = []
         # The session that asked the user a question, kept for reply().
         self._open: tuple[GoalSession, GoalProvider, str, list[Action], int] | None = None
 
@@ -87,6 +105,7 @@ class GoalRunner:
                 bind(self.run_id)
             session = provider.new_session(self.executor.screen, self.executor.screenshot)
             goal_text = goal + handoff_note
+            t0 = time.perf_counter()
             try:
                 turn = session.start(goal_text)
             except ProviderError as exc:
@@ -97,6 +116,7 @@ class GoalRunner:
             if turn.failed and not turn.actions and not turn.message:
                 continue  # declined: e.g. no saved routine for this request
             self._emit("backend", provider.name)
+            self._timings = [StepTiming(model_ms=(time.perf_counter() - t0) * 1000)]
             outcome = self._drive(session, provider, goal, turn, [], 0)
             if outcome.status == "declined":
                 continue  # looked at the screen, then passed: nothing changed, no handoff note
@@ -118,10 +138,12 @@ class GoalRunner:
             raise RuntimeError("no goal is waiting for a reply")
         session, provider, goal, actions, steps = self._open
         self._open = None
+        t0 = time.perf_counter()
         try:
             turn = session.reply(text)
         except ProviderError as exc:
             return GoalOutcome(status="failed", message=str(exc), provider=provider.name)
+        self._timings = [StepTiming(model_ms=(time.perf_counter() - t0) * 1000)]
         return self._drive(session, provider, goal, turn, actions, steps)
 
     @property
@@ -165,6 +187,8 @@ class GoalRunner:
                 )
 
             results: list[ActionResult] = []
+            step = self._timings[-1] if self._timings else StepTiming(model_ms=0.0)
+            t_exec = time.perf_counter()
             for action in turn.actions:
                 if self._should_stop():
                     return self._finish(provider, goal, "stopped", "Stopped.", steps, ran)
@@ -174,24 +198,33 @@ class GoalRunner:
                     continue
                 self._emit("action", action)
                 result = self.executor.execute(action)
+                times = getattr(self.executor, "last_times", None)
+                if times is not None:
+                    step.settle_ms += times.settle_ms
+                    step.shot_ms += times.shot_ms
+                step.actions += 1
                 self._emit("result", result)
                 results.append(result)
                 ran.append(replace(action, replay=result.replay) if result.replay else action)
+            step.exec_ms = (time.perf_counter() - t_exec) * 1000
+            self._emit("timing", step)
             steps += 1
+            t0 = time.perf_counter()
             try:
                 turn = session.resume(results)
             except ProviderError as exc:
                 return self._finish(provider, goal, "failed", str(exc), steps, ran)
+            self._timings.append(StepTiming(model_ms=(time.perf_counter() - t0) * 1000))
 
     def _finish(
         self, provider: GoalProvider, goal: str, status: str, message: str, steps: int, ran: list[Action]
     ) -> GoalOutcome:
-        outcome = GoalOutcome(status, message, provider.name, steps, ran)
+        outcome = GoalOutcome(status, message, provider.name, steps, ran, timings=list(self._timings))
         if self._log is not None:
             try:
                 self._log.append(
                     utterance=goal, provider=provider.name, status=status, actions=ran, message=message,
-                    run_id=self.run_id,
+                    run_id=self.run_id, timings=[t.record() for t in self._timings],
                 )
                 if status == "done" and provider.is_cloud:
                     outcome.promotion = self._log.candidate_for(

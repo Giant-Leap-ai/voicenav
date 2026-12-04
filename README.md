@@ -59,6 +59,14 @@ mic ──► local Whisper ──► wake word / stop / reply parsing ──►
   the request: every piece heard before "send" is joined into one. "Cancel" (or "stop") while
   you're still speaking drops it, and a request with no new speech for 60 seconds is dropped
   rather than run. Say "send" as its own final word ("email Ana the notes, send").
+- **Speed**: after each action the app waits for the front window's accessibility tree to
+  change and hold still (usually 100 to 250 ms) instead of sleeping a fixed time, and Claude is
+  told not to add its own waits. Screenshots show only the front window when one is focused
+  (fewer pixels to process and upload, more detail for the model); `full_screenshot` shows
+  everything. An identical screenshot is not uploaded twice. Capture is downscaled with a box
+  reduction plus LANCZOS and saved as fast PNG: about 190 ms of processing per 5K screenshot
+  becomes about 35 ms. `voicenav speed` measures old against new on your Mac, and `-v` prints
+  per-step time for the model, the actions, the settling and the screenshots.
 - **Stop** a running goal at any time by saying "stop" or "cancel"; the runner checks between actions.
 
 ## Setup (macOS)
@@ -94,6 +102,7 @@ whether the first two are on.
 | Command | What it does |
 |---|---|
 | `.venv/bin/voicenav check` | permissions, display scaling, screen capture, credentials |
+| `.venv/bin/voicenav speed` | screenshot and post-action wait timings, old vs new (no model calls) |
 | `.venv/bin/voicenav goal --dry-run open the notes app` | sees the screen, clicks and types nothing |
 | `.venv/bin/voicenav goal open the notes app` | does it |
 | `.venv/bin/voicenav listen` | microphone: "computer, open notes, send"; "stop" halts |
@@ -149,6 +158,9 @@ because pyautogui's own combos don't reach system shortcuts on macOS.
 | `VOICENAV_AX` | `1` | `0` turns the accessibility helper off (screenshots only) |
 | `VOICENAV_AX_HELPER` | `axhelper/.build/release/voicenav-ax` | path to the helper binary |
 | `VOICENAV_AX_RECORD` | `1` | `0` stops tying clicks to elements (no click routines) |
+| `VOICENAV_SETTLE` | `event` | `fixed` brings back the old fixed waits |
+| `VOICENAV_SHOT_CROP` | `1` | `0` sends the whole screen every time |
+| `VOICENAV_SHOT` | | `legacy` uses the v0.5 screenshot pipeline (for timing comparisons) |
 | `VOICENAV_JEV` | `0` | `1` adds the Jev fast path before Claude |
 | `VOICENAV_JEV_BACKEND` | whichever key is set | `typesafe`, `openrouter` or `aimlapi` |
 | `VOICENAV_JEV_MODEL` | `jev-latest` (TypeSafe), `typesafe/jev-1.14` (OpenRouter) | |

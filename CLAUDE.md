@@ -22,4 +22,7 @@ mouse or keyboard. Read README.md for the architecture.
   `RISKY` (send, delete, buy...); widen that only with Lucas's say-so. A pass after only reading
   the tree must stay a decline (runner status "declined"), so Claude gets no handoff note.
   Decisions and runs share `run_id`; keep that join intact.
+- Model coordinates refer to the latest screenshot, which may be a front-window crop: convert
+  only through `PyAutoGUIExecutor.to_logical`/`to_model` (they use `self.view`). Post-action
+  waits go through `settle.py`; don't add fixed sleeps.
 - The run log stores typed text in plain JSONL under `~/.voicenav`; never commit it.

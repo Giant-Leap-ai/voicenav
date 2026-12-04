@@ -74,7 +74,10 @@ reliable than any launcher. Only if it fails, try {launcher}, and take a screens
 check what actually opened: the user may have rebound that shortcut to another app.
 - Never assume a keyboard shortcut did what it usually does; confirm with a screenshot.
 - Prefer keyboard shortcuts over long chains of clicks.
-- Coordinates are pixels in the {width}x{height} screenshots you receive.
+- Coordinates are pixels in the {width}x{height} screenshots you receive.{crop_note}
+- After every action the app waits until the screen has settled before reporting back, so \
+do not add wait actions to let a click or key press take effect. Use wait only for something \
+genuinely slow, such as a web page or a download still loading.
 - Batch several actions in one turn when you are confident of the outcome (for example: \
 click a field, type, press Return), then take a screenshot.
 - Stay on the user's goal. Do not change settings, close windows or open apps the goal \
@@ -101,6 +104,13 @@ clicks for web page content, canvases, images, games, or anything ui_tree doesn'
 take a screenshot whenever you need to see what the screen looks like.\
 """
 
+CROP_NOTE = (
+    " When an app window is in front, screenshots show only that window, so their size changes "
+    "with the window; coordinates are always pixels in the most recent screenshot, and its "
+    "result says what it shows. To see the menu bar, the Dock, other windows or a menu that "
+    "opened outside the window, call full_screenshot."
+)
+
 LAUNCHERS = {
     "macos": "Spotlight, cmd+space",
     "windows": "the Start menu, the super key",
@@ -116,4 +126,5 @@ def system_prompt(screen: ScreenInfo) -> str:
         launcher=LAUNCHERS.get(screen.platform, "the system app launcher"),
         width=screen.width,
         height=screen.height,
+        crop_note=CROP_NOTE if screen.crop else "",
     ) + (UI_GUIDE if screen.ax else "")

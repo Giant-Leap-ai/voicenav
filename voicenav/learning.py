@@ -31,7 +31,7 @@ from .actions import Action, ActionResult, ScreenInfo
 from .providers.base import CaptureFn, GoalProvider, GoalSession, Turn
 
 # Observation-only actions: dropped from a routine, they change nothing on screen.
-OBSERVE_ONLY = frozenset({"screenshot", "zoom", "cursor_position", "ui_tree"})
+OBSERVE_ONLY = frozenset({"screenshot", "full_screenshot", "zoom", "cursor_position", "ui_tree"})
 # Actions that need no screen position, so they replay reliably.
 POSITION_FREE = frozenset({"key", "type", "wait", "hold_key", "open_app", "ui_menu"})
 # Element actions: replayable only by locator (role + label), never by a session element id.
@@ -111,6 +111,7 @@ class RunLog:
         actions: list[Action],
         message: str,
         run_id: str = "",
+        timings: list[dict[str, Any]] | None = None,
     ) -> None:
         if not self.enabled:
             return
@@ -126,6 +127,8 @@ class RunLog:
         }
         if run_id:
             record["run_id"] = run_id
+        if timings:
+            record["timings"] = timings
         with self.path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
 

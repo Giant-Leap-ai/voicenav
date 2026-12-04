@@ -9,10 +9,11 @@ preserved thinking stays valid across turns.
 from __future__ import annotations
 
 import base64
+import hashlib
 import os
 from typing import Any
 
-from ..actions import COMPUTER_MEMBERS, EXTRA_ACTIONS, IMAGE_MEMBERS, Action, ActionResult, ScreenInfo
+from ..actions import COMPUTER_MEMBERS, EXTRA_ACTIONS, IMAGE_ACTIONS, Action, ActionResult, ScreenInfo
 from .base import CaptureFn, GoalProvider, GoalSession, ProviderError, Turn, system_prompt
 
 DEFAULT_MODEL = "claude-opus-5-5"
@@ -42,6 +43,23 @@ OPEN_APP_TOOL: dict[str, Any] = {
     "strict": True,
 }
 
+
+FULL_SCREENSHOT_TOOL: dict[str, Any] = {
+    "name": "full_screenshot",
+    "description": (
+        "Take a screenshot of the whole screen. Normal screenshots show only the front window; use "
+        "this to see the menu bar, the Dock, other windows, notifications, or a menu or popover that "
+        "opened outside the window. Coordinates then refer to this full-screen image until the next "
+        "screenshot."
+    ),
+    "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+}
+
+# Sent instead of a screenshot that is byte-for-byte the same as the previous one.
+_UNCHANGED_NOTE = "The screen is unchanged since your previous screenshot (same pixels), so it is not sent again."
+_TINY_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg=="
+)
 
 UI_TOOLS: list[dict[str, Any]] = [
     {
@@ -164,6 +182,10 @@ class ClaudeGoalSession(GoalSession):
         self._tools: list[dict[str, Any]] = [{"type": "computer_toolset_20260801"}, OPEN_APP_TOOL]
         if screen.ax:
             self._tools += UI_TOOLS
+        if screen.crop:
+            self._tools.append(FULL_SCREENSHOT_TOOL)
+        # Hash of the last image sent, so an identical screenshot isn't uploaded twice.
+        self._last_image: str | None = None
         self.messages: list[dict[str, Any]] = []
         # tool_use ids of the last turn whose results we still owe the API.
         self._pending_ids: list[str] = []
@@ -176,7 +198,7 @@ class ClaudeGoalSession(GoalSession):
         content: list[dict[str, Any]] = [
             {"type": "text", "text": f"Goal (spoken by the user): {goal}"},
             {"type": "text", "text": "Current screen:"},
-            _png_block(self._capture()),
+            self._image(self._capture()),
         ]
         self.messages.append({"role": "user", "content": content})
         return self._call()
@@ -200,7 +222,7 @@ class ClaudeGoalSession(GoalSession):
                 "content": [
                     {"type": "text", "text": f"The user answered: {text}"},
                     {"type": "text", "text": "Current screen:"},
-                    _png_block(self._capture()),
+                    self._image(self._capture()),
                 ],
             }
         )
@@ -219,11 +241,26 @@ class ClaudeGoalSession(GoalSession):
         elif not result.ok:
             block["is_error"] = True
             block["content"] = result.error or "The action failed."
-        elif result.action.name in IMAGE_MEMBERS and result.image_png is not None:
-            block["content"] = [_png_block(result.image_png)]
+        elif result.action.name in IMAGE_ACTIONS and result.image_png is not None:
+            if result.action.name != "zoom" and self._is_repeat(result.image_png):
+                block["content"] = [_png_block(_TINY_PNG), {"type": "text", "text": _UNCHANGED_NOTE}]
+            else:
+                block["content"] = [_png_block(result.image_png)]
+                if result.text:
+                    block["content"].append({"type": "text", "text": result.text})
         else:
             block["content"] = result.text or "OK"
         return block
+
+    def _is_repeat(self, png: bytes) -> bool:
+        h = hashlib.blake2b(png, digest_size=16).hexdigest()
+        repeat = h == self._last_image
+        self._last_image = h
+        return repeat
+
+    def _image(self, png: bytes) -> dict[str, Any]:
+        self._last_image = hashlib.blake2b(png, digest_size=16).hexdigest()
+        return _png_block(png)
 
     def _request(self) -> Any:
         kwargs: dict[str, Any] = dict(
