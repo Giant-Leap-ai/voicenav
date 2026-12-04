@@ -256,7 +256,7 @@ final class Registry {
     private var next = 1
 
     func add(_ el: AXUIElement) -> String {
-        if map.count > 20_000 { map.removeAll() }
+        if map.count > 200_000 { map.removeAll() }
         let id = "e\(next)"
         next += 1
         map[id] = el
@@ -354,7 +354,7 @@ func activate(_ app: AppRef) {
 
 // MARK: - Tree
 
-func walk(roots: [AXUIElement], maxNodes: Int, maxDepth: Int) -> (nodes: [JSON], truncated: Bool) {
+func walk(roots: [AXUIElement], maxNodes: Int, maxDepth: Int, register: Bool = true) -> (nodes: [JSON], truncated: Bool) {
     var out: [JSON] = []
     var truncated = false
     var visited = 0
@@ -370,7 +370,7 @@ func walk(roots: [AXUIElement], maxNodes: Int, maxDepth: Int) -> (nodes: [JSON],
         let s = snapshot(el, children: true)
         var childDepth = outDepth
         if root || isInteresting(s) {
-            out.append(nodeJSON(s, depth: outDepth))
+            out.append(nodeJSON(s, depth: outDepth, register: register))
             childDepth = outDepth + 1
         }
         for c in s.children {
@@ -391,6 +391,9 @@ func tree(_ p: JSON) throws -> JSON {
     let scope = (p["scope"] as? String) ?? "window"
     let maxNodes = max(10, min(2000, (p["max_nodes"] as? Int) ?? 200))
     let maxDepth = max(3, min(60, (p["max_depth"] as? Int) ?? 30))
+    // register: false for polling (settle fingerprints): no ids are handed out, so the
+    // ids the model holds stay valid however often the window is polled.
+    let register = (p["register"] as? Bool) ?? true
     var roots: [AXUIElement]
     switch scope {
     case "app":
@@ -404,7 +407,7 @@ func tree(_ p: JSON) throws -> JSON {
     default:
         roots = [try windowRoot(app)]
     }
-    let (nodes, truncated) = walk(roots: roots, maxNodes: maxNodes, maxDepth: maxDepth)
+    let (nodes, truncated) = walk(roots: roots, maxNodes: maxNodes, maxDepth: maxDepth, register: register)
     var j = app.json
     j["window"] = roots.first.flatMap { AX.string($0, "AXTitle") } ?? ""
     j["nodes"] = nodes

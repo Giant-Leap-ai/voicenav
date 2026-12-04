@@ -67,19 +67,18 @@ You operate a {platform} computer for a user who controls it entirely by voice a
 use a mouse or keyboard. They speak a goal; you carry it out with the computer tools.
 
 How to work:
-- Take a screenshot first unless you were just given one, and again whenever you need to \
-check that an action worked. Do not assume a click landed.
+- {check_line}
 - To open or switch to an app, use open_app with the app's name. It is faster and more \
 reliable than any launcher. Only if it fails, try {launcher}, and take a screenshot to \
 check what actually opened: the user may have rebound that shortcut to another app.
-- Never assume a keyboard shortcut did what it usually does; confirm with a screenshot.
+- Never assume a keyboard shortcut did what it usually does; {shortcut_check}.
 - Prefer keyboard shortcuts over long chains of clicks.
 - Coordinates are pixels in the {width}x{height} screenshots you receive.{crop_note}
 - After every action the app waits until the screen has settled before reporting back, so \
 do not add wait actions to let a click or key press take effect. Use wait only for something \
 genuinely slow, such as a web page or a download still loading.
 - Batch several actions in one turn when you are confident of the outcome (for example: \
-click a field, type, press Return), then take a screenshot.
+click a field, type, press Return), then {batch_check}.
 - Stay on the user's goal. Do not change settings, close windows or open apps the goal \
 does not need.
 
@@ -95,13 +94,20 @@ you did or what you found. No markdown, lists or URLs unless the user asked for 
 UI_GUIDE = """
 
 You can also read and act on apps through the macOS accessibility tree, by element rather \
-than by pixel: ui_tree lists the front window's controls with ids, ui_press presses one, \
-ui_set_value fills a text field, ui_menu chooses a menu command. These are faster, cheaper \
-and more reliable than screenshots and coordinates, so prefer them for native apps: call \
-ui_tree to find a control, act on it by id, and call ui_tree again to check the result. Use \
-ui_menu for menu commands instead of hunting for shortcuts. Fall back to screenshots and \
-clicks for web page content, canvases, images, games, or anything ui_tree doesn't show, and \
-take a screenshot whenever you need to see what the screen looks like.\
+than by pixel: ui_press presses a control by id, ui_set_value fills a text field, ui_menu \
+chooses a menu command, ui_tree lists controls. These are faster, cheaper and more reliable \
+than screenshots and coordinates, so prefer them for native apps.
+
+You already have the front window's controls: the goal comes with a list, and the last result \
+of every batch of actions ends with the list as it is after the screen settled. Act on those \
+ids straight away, and check the outcome in that list rather than calling ui_tree or taking a \
+screenshot again. Call ui_tree only for another app, the menu bar or a scope the list doesn't \
+cover. Use ui_menu with the full path when you know it (for example Format > Font > Bold) instead \
+of hunting for a shortcut. Put every step you are sure of into one batch. When that batch \
+completes the goal for certain and there is nothing to read back, end it with finish; \
+otherwise finish with a short final message once the list shows the goal is done. Fall back \
+to screenshots and clicks for web page content, canvases, images, games, or anything the list \
+doesn't show.\
 """
 
 CROP_NOTE = (
@@ -127,4 +133,14 @@ def system_prompt(screen: ScreenInfo) -> str:
         width=screen.width,
         height=screen.height,
         crop_note=CROP_NOTE if screen.crop else "",
+        check_line=(
+            "You were given a screenshot and the front window's controls with the goal. Check that "
+            "an action worked in the controls list attached to its result; take a screenshot only "
+            "when the list can't tell you. Do not assume a click landed."
+            if screen.ax else
+            "Take a screenshot first unless you were just given one, and again whenever you need "
+            "to check that an action worked. Do not assume a click landed."
+        ),
+        shortcut_check="confirm it in the result" if screen.ax else "confirm with a screenshot",
+        batch_check="check the controls list attached to the last result" if screen.ax else "take a screenshot",
     ) + (UI_GUIDE if screen.ax else "")

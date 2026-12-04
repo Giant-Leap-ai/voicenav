@@ -61,6 +61,18 @@ def is_question(message: str) -> bool:
     return message.rstrip().endswith("?")
 
 
+FINISH = "finish"
+AFTER_NOTE = "\n\nThe front window's controls now, after the screen settled:\n"
+
+
+def with_observation(result: ActionResult, obs: str) -> ActionResult:
+    """Attach what the screen looks like after a batch to its last result, so the model can
+    check the outcome without another round trip."""
+    if result.ok:
+        return replace(result, text=(result.text or "OK") + AFTER_NOTE + obs)
+    return replace(result, error=(result.error or "The action failed.") + AFTER_NOTE + obs)
+
+
 class GoalRunner:
     def __init__(
         self,
@@ -103,6 +115,9 @@ class GoalRunner:
             bind = getattr(provider, "bind_run", None)
             if callable(bind):
                 bind(self.run_id)
+            bind_obs = getattr(provider, "bind_observer", None)
+            if callable(bind_obs):
+                bind_obs(getattr(self.executor, "observation", None))
             session = provider.new_session(self.executor.screen, self.executor.screenshot)
             goal_text = goal + handoff_note
             t0 = time.perf_counter()
@@ -189,7 +204,9 @@ class GoalRunner:
             results: list[ActionResult] = []
             step = self._timings[-1] if self._timings else StepTiming(model_ms=0.0)
             t_exec = time.perf_counter()
-            for action in turn.actions:
+            batch = list(turn.actions)
+            finish = batch.pop() if batch[-1].name == FINISH else None
+            for action in batch:
                 if self._should_stop():
                     return self._finish(provider, goal, "stopped", "Stopped.", steps, ran)
                 reason = self._guard(action) if self._guard else None
@@ -206,9 +223,23 @@ class GoalRunner:
                 self._emit("result", result)
                 results.append(result)
                 ran.append(replace(action, replay=result.replay) if result.replay else action)
+            finished = finish is not None and all(r.ok for r in results)
+            if results and not finished and batch[-1].name not in OBSERVE_ONLY:
+                observe = getattr(self.executor, "observation", None)
+                obs = observe() if callable(observe) else None
+                if obs:
+                    results[-1] = with_observation(results[-1], obs)
             step.exec_ms = (time.perf_counter() - t_exec) * 1000
             self._emit("timing", step)
             steps += 1
+            if finished:
+                # The model declared the goal done with this batch and every action worked:
+                # no round trip just to say so.
+                message = str(finish.input.get("message") or "").strip() or turn.message or "Done."
+                return self._finish(provider, goal, "done", message, steps, ran)
+            if finish is not None:
+                results.append(ActionResult.failure(
+                    finish, "Not finished: an action in this batch failed. Check the results and carry on."))
             t0 = time.perf_counter()
             try:
                 turn = session.resume(results)

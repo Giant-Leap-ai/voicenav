@@ -193,7 +193,7 @@ def test_ui_tools_are_offered_only_with_the_accessibility_helper():
     assert [t.get("name") for t in client.messages.calls[0]["tools"]] == [None, "open_app"]
     ClaudeProvider(client).new_session(ScreenInfo(1280, 800, "macos", ax=True), png).start("x")
     names = [t.get("name") for t in client.messages.calls[1]["tools"]]
-    assert names == [None, "open_app", "ui_tree", "ui_press", "ui_set_value", "ui_menu"]
+    assert names == [None, "open_app", "ui_tree", "ui_press", "ui_set_value", "ui_menu", "finish"]
     assert "ui_tree" in client.messages.calls[1]["system"]
 
 

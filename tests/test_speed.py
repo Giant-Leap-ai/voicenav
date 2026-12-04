@@ -181,3 +181,77 @@ def test_demo_table_and_claude_usage_cost():
     u = Usage()
     u.add("claude-opus-5-5", {"input_tokens": 1000, "output_tokens": 100, "cache_read_input_tokens": 10_000})
     assert u.calls == 1 and abs(u.cost - (1000 * 4 + 100 * 20 + 10_000 * 0.2) / 1e6) < 1e-12
+
+
+# -- fewer round trips: observations attached, finish -----------------------------------
+
+
+class ObservingExecutor(FakeExecutor):
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.observed = 0
+
+    def observation(self, fresh=False):
+        self.observed += 1
+        return f"[e{self.observed}] AXButton \"AC\""
+
+
+def test_runner_attaches_the_settled_controls_to_the_last_result_of_a_batch():
+    p = ScriptedProvider("claude", [
+        Turn(actions=[act("ui_press", 1, element="e1"), act("key", 2, text="7")]),
+        Turn(actions=[act("ui_tree", 3)]),
+        Turn(done=True, message="ok"),
+    ], is_cloud=True)
+    ex = ObservingExecutor()
+    GoalRunner([p], ex).run("x")
+    first, second = p.sessions[0].results
+    assert "controls now" not in (first[0].text or "") and "controls now" in first[1].text
+    assert "AXButton" in first[1].text
+    assert "controls now" not in (second[0].text or "")  # an observe-only batch gets nothing extra
+    assert ex.observed == 1
+
+
+def test_finish_ends_the_goal_with_its_batch_but_not_after_a_failure():
+    p = ScriptedProvider("claude", [Turn(actions=[act("key", 1, text="escape"), act("finish", 2, message="Cleared.")])], is_cloud=True)
+    out = GoalRunner([p], ObservingExecutor()).run("clear it")
+    assert out.status == "done" and out.message == "Cleared." and p.sessions[0].results == []
+    assert [a.name for a in out.actions] == ["key"]
+
+    p = ScriptedProvider("claude", [
+        Turn(actions=[act("key", 1, text="escape"), act("finish", 2, message="Cleared.")]),
+        Turn(done=True, message="Fixed it."),
+    ], is_cloud=True)
+    out = GoalRunner([p], ObservingExecutor(fail={"key"})).run("clear it")
+    res = p.sessions[0].results[0]
+    assert [r.action.name for r in res] == ["key", "finish"] and not res[1].ok
+    assert "controls now" in res[0].error
+    assert out.message == "Fixed it."
+
+
+def test_observation_reports_unchanged_and_polling_registers_no_ids():
+    tree = {"app": "Calculator", "nodes": [{"id": "e1", "role": "AXButton", "desc": "AC", "frame": [10, 10, 20, 20]}]}
+    calls = iter(range(1000))
+    ax = FakeAX({"tree": lambda **p: {**tree, "nodes": [{**tree["nodes"][0], "id": f"e{next(calls)}"}]}})
+    _, ex, _ = make(ax, settle="event")
+    first = ex.observation()
+    assert "Button \"AC\"" in first
+    assert "unchanged" in ex.observation()
+    assert "Button" in ex.observation(fresh=True)
+    n = len(ax.calls)
+    ex.execute(Action("key", {"text": "escape"}))
+    polls = [p for m, p in ax.calls[n:] if m == "tree"]
+    assert polls and all(p.get("register") is False for p in polls)
+    ex.observe_after = False
+    assert ex.observation() is None
+
+
+def test_claude_start_carries_the_controls_when_bound():
+    r1 = message([{"type": "text", "text": "ok"}], "end_turn")
+    client = FakeClient([r1])
+    provider = ClaudeProvider(client)
+    provider.bind_observer(lambda fresh=False: "[e1] AXButton \"AC\"" if fresh else "(unchanged)")
+    session = provider.new_session(ScreenInfo(1280, 800, "macos", ax=True), lambda: png())
+    session.start("clear the calculator")
+    texts = [b.get("text", "") for b in client.messages.calls[0]["messages"][0]["content"] if b.get("type") == "text"]
+    assert any("AXButton" in t for t in texts)
+    assert "finish" in [t.get("name") for t in client.messages.calls[0]["tools"]]

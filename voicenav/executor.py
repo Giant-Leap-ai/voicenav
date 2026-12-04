@@ -35,6 +35,7 @@ from .ax import RETRYABLE, AXClient, AXError, clean_locator, describe_node, fram
 from .settle import SettleTimes, fingerprint_tree, settle_profile, wait_for_settle
 
 MAX_ZOOM_EDGE = 2576  # the model's long-edge image limit
+OBSERVE_MAX = 150  # controls listed in an attached observation
 DEFAULT_LONG_EDGE = 1280
 # A window crop is skipped when the window fills nearly the whole screen anyway.
 CROP_MIN_GAIN = 0.85
@@ -128,6 +129,11 @@ class Executor(ABC):
     @abstractmethod
     def execute(self, action: Action) -> ActionResult: ...
 
+    def observation(self, fresh: bool = False) -> str | None:
+        """Text describing the screen now (the front window's controls), or None. ``fresh``
+        always gives the whole list, for a model that hasn't seen one yet."""
+        return None
+
 
 class PyAutoGUIExecutor(Executor):
     """Drives the mouse and keyboard with pyautogui and grabs the screen with mss.
@@ -201,6 +207,10 @@ class PyAutoGUIExecutor(Executor):
             crop_window = not injected and os.environ.get("VOICENAV_SHOT_CROP", "1") != "0"
         self._crop = crop_window and self._ax is not None
         self._legacy_shots = os.environ.get("VOICENAV_SHOT", "") == "legacy"
+        # Hand the model the front window's controls after each batch of actions (and with
+        # the goal), so it needs no extra round trip to look or to check.
+        self.observe_after = os.environ.get("VOICENAV_OBSERVE", "1") != "0"
+        self._last_obs: str | None = None
         self._max_edge = max_long_edge
         self.last_times = SettleTimes()
 
@@ -256,7 +266,7 @@ class PyAutoGUIExecutor(Executor):
         if not self._crop or self._ax is None:
             return None
         try:
-            tree = self._ax.call("tree", scope="window", max_nodes=1)
+            tree = self._ax.call("tree", scope="window", max_nodes=1, register=False)
         except AXError:
             return None
         nodes = tree.get("nodes") or []
@@ -366,9 +376,24 @@ class PyAutoGUIExecutor(Executor):
         self.last_times.settle_ms = (self._clock() - t1) * 1000
         return ActionResult(action=action, text=out if isinstance(out, str) else "OK", replay=self._replay)
 
+    def observation(self, fresh: bool = False) -> str | None:
+        """The front window's controls as ui_tree text, for attaching to the goal and to the
+        last result of each batch. None without the helper or when turned off; a short note
+        when nothing changed since the last list (whose ids still work)."""
+        if self._ax is None or not self.observe_after:
+            return None
+        try:
+            text, fp = self._ui_tree_text({"max_elements": OBSERVE_MAX})
+        except Exception:  # the helper hiccuped: the model can still call ui_tree itself
+            return None
+        if fp == self._last_obs and not fresh:
+            return "(The front window's controls are unchanged since the last list; its ids still work.)"
+        self._last_obs = fp
+        return text
+
     def _fingerprint(self) -> str | None:
         try:
-            return fingerprint_tree(self._ax.call("tree", scope="window", max_nodes=150))
+            return fingerprint_tree(self._ax.call("tree", scope="window", max_nodes=150, register=False))
         except AXError:
             return None
 
@@ -586,13 +611,19 @@ class PyAutoGUIExecutor(Executor):
             self._replay = Action(name=name, input={"locator": clean_locator(loc), **extra})
 
     def _do_ui_tree(self, inp: dict[str, Any]) -> str:
+        text, fp = self._ui_tree_text(inp)
+        if (inp.get("scope") or "window") == "window" and not inp.get("app"):
+            self._last_obs = fp
+        return text
+
+    def _ui_tree_text(self, inp: dict[str, Any]) -> tuple[str, str]:
         tree = self._need_ax().call(
             "tree",
             app=inp.get("app") or None,
             scope=inp.get("scope") or "window",
             max_nodes=int(inp.get("max_elements", 200)),
         )
-        return render_tree(tree, self.to_model)
+        return render_tree(tree, self.to_model), fingerprint_tree(tree)
 
     def _do_ui_press(self, inp: dict[str, Any]) -> str:
         try:
@@ -654,6 +685,9 @@ class DryRunExecutor(Executor):
 
     def screenshot(self) -> bytes:
         return self._inner.screenshot()
+
+    def observation(self, fresh: bool = False) -> str | None:
+        return self._inner.observation(fresh)
 
     def execute(self, action: Action) -> ActionResult:
         if action.name in ("screenshot", "full_screenshot", "zoom", "cursor_position", "ui_tree"):

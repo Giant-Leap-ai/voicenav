@@ -74,6 +74,13 @@ mic ──► local Whisper ──► wake word / stop / reply parsing ──►
   goes straight away instead of after the 0.8 s silence gate. Each "heard" line says how
   long after you stopped the text was ready; `--no-stream` (or `VOICENAV_STREAM=0`) gives
   the old one-pass behaviour for comparison.
+- **Fewer round trips** (with the accessibility helper): the goal goes to Claude with the
+  front window's controls as well as a screenshot, and the last result of every batch of
+  actions carries the controls as they are after the screen settled (or "unchanged"). Claude
+  acts and checks from those lists instead of spending a call on ui_tree or a screenshot each
+  time. When a batch finishes the goal for certain, Claude ends it with `finish` and there is
+  no extra call just to say so; if any action in that batch fails, the results go back to
+  Claude instead. `VOICENAV_OBSERVE=0` turns the attached lists off.
 - **Demo**: `voicenav demo` runs four fixed Calculator goals under each stage of the project,
   all from this checkout: `screens` (Claude with screenshots only, fixed waits, old
   screenshots, like v0.4), `ax` (plus the accessibility helper, v0.5), `fast` (event settling
@@ -180,6 +187,7 @@ because pyautogui's own combos don't reach system shortcuts on macOS.
 | `VOICENAV_AX_HELPER` | `axhelper/.build/release/voicenav-ax` | path to the helper binary |
 | `VOICENAV_AX_RECORD` | `1` | `0` stops tying clicks to elements (no click routines) |
 | `VOICENAV_SETTLE` | `event` | `fixed` brings back the old fixed waits |
+| `VOICENAV_OBSERVE` | `1` | `0` stops attaching the front window's controls to the goal and to each batch's last result |
 | `VOICENAV_SHOT_CROP` | `1` | `0` sends the whole screen every time |
 | `VOICENAV_SHOT` | | `legacy` uses the v0.5 screenshot pipeline (for timing comparisons) |
 | `VOICENAV_JEV` | `0` | `1` adds the Jev fast path before Claude |

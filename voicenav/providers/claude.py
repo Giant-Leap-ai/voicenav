@@ -11,7 +11,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import os
-from typing import Any
+from typing import Any, Callable
 
 from ..actions import COMPUTER_MEMBERS, EXTRA_ACTIONS, IMAGE_ACTIONS, Action, ActionResult, ScreenInfo
 from .base import CaptureFn, GoalProvider, GoalSession, ProviderError, Turn, system_prompt
@@ -88,6 +88,26 @@ FULL_SCREENSHOT_TOOL: dict[str, Any] = {
         "screenshot."
     ),
     "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+}
+
+FINISH_TOOL: dict[str, Any] = {
+    "name": "finish",
+    "description": (
+        "End the goal together with this batch, saving a round trip. Put it last, after the "
+        "actions that complete the goal, only when you are sure they will (for example choosing "
+        "a menu command, or pressing a control whose effect is certain). If any action before it "
+        "fails, you get the results back and carry on. Do not use it when you need to read the "
+        "outcome, such as a result the user asked about."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "message": {"type": "string", "description": "What to say to the user: one or two plain sentences."}
+        },
+        "required": ["message"],
+        "additionalProperties": False,
+    },
+    "strict": True,
 }
 
 # Sent instead of a screenshot that is byte-for-byte the same as the previous one.
@@ -206,8 +226,10 @@ class ClaudeGoalSession(GoalSession):
         max_tokens: int,
         use_fallbacks: bool,
         usage: "Usage | None" = None,
+        observe: "Callable[[bool], str | None] | None" = None,
     ) -> None:
         self._client = client
+        self._observe = observe
         self._usage = usage if usage is not None else Usage()
         self._screen = screen
         self._capture = capture
@@ -218,7 +240,7 @@ class ClaudeGoalSession(GoalSession):
         self._system = system_prompt(screen)
         self._tools: list[dict[str, Any]] = [{"type": "computer_toolset_20260801"}, OPEN_APP_TOOL]
         if screen.ax:
-            self._tools += UI_TOOLS
+            self._tools += UI_TOOLS + [FINISH_TOOL]
         if screen.crop:
             self._tools.append(FULL_SCREENSHOT_TOOL)
         # Hash of the last image sent, so an identical screenshot isn't uploaded twice.
@@ -236,7 +258,7 @@ class ClaudeGoalSession(GoalSession):
             {"type": "text", "text": f"Goal (spoken by the user): {goal}"},
             {"type": "text", "text": "Current screen:"},
             self._image(self._capture()),
-        ]
+        ] + self._controls()
         self.messages.append({"role": "user", "content": content})
         return self._call()
 
@@ -260,12 +282,22 @@ class ClaudeGoalSession(GoalSession):
                     {"type": "text", "text": f"The user answered: {text}"},
                     {"type": "text", "text": "Current screen:"},
                     self._image(self._capture()),
-                ],
+                ] + self._controls(),
             }
         )
         return self._call()
 
     # -- internals -----------------------------------------------------------------
+
+    def _controls(self) -> list[dict[str, Any]]:
+        """The front window's controls, read after the screenshot, so the first turn can act."""
+        if self._observe is None:
+            return []
+        try:
+            obs = self._observe(True)  # a fresh session hasn't seen any list yet
+        except Exception:
+            return []
+        return [{"type": "text", "text": "Controls in the front window (as ui_tree lists them):\n" + obs}] if obs else []
 
     def _tool_result(self, tool_id: str, result: ActionResult | None) -> dict[str, Any]:
         block: dict[str, Any] = {"type": "tool_result", "tool_use_id": tool_id}
@@ -420,6 +452,10 @@ class ClaudeProvider(GoalProvider):
             use_fallbacks = os.environ.get("VOICENAV_FALLBACKS", "1") != "0"
         self.use_fallbacks = use_fallbacks
         self.usage = Usage()
+        self._observe: Callable[[bool], str | None] | None = None
+
+    def bind_observer(self, observe: Callable[[bool], str | None] | None) -> None:
+        self._observe = observe
 
     def new_session(self, screen: ScreenInfo, capture: CaptureFn) -> GoalSession:
         return ClaudeGoalSession(
@@ -431,4 +467,5 @@ class ClaudeProvider(GoalProvider):
             max_tokens=self.max_tokens,
             use_fallbacks=self.use_fallbacks,
             usage=self.usage,
+            observe=self._observe,
         )
